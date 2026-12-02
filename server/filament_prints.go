@@ -187,7 +187,7 @@ func (s *Server) recordFilamentPrint(w http.ResponseWriter, r *http.Request) {
 		d.Values["filament-inventory"] = value
 		d.Values["filament-prints"] = workspaceValue{Revision: d.Values["filament-prints"].Revision + 1, Document: ledgerDoc}
 		if err := s.workspace.save(d); err != nil {
-			workspaceFailure(w, 507, "workspace_write_failed", "Print usage could not be saved. Retry the same print recording.", "retry_same_operation", value.Revision)
+			workspaceFailure(w, storageStatus(err), "workspace_write_failed", "Print usage could not be saved ("+storageCause(err)+"). Retry the same print recording.", "retry_same_operation", value.Revision)
 			return
 		}
 		respond(row)

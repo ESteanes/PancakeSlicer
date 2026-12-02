@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { appUrl } from '../app-url';
 import { projectId } from '../persist/identity';
 import { jsonWrite, serviceJson } from '../persist/service';
 import { spoolError, type Spool } from './model';
@@ -12,7 +13,7 @@ interface Snapshot {
   pending: boolean;
   loaded: boolean;
 }
-const path = '/api/filament-inventory';
+const path = appUrl('/api/filament-inventory');
 let current: Snapshot = { document: { spools: [] }, revision: 0, state: 'loading', error: null, pending: false, loaded: false };
 let operation: { document: Inventory; expectedRevision: number; operationId: string } | null = null;
 let running: Promise<boolean> | null = null;

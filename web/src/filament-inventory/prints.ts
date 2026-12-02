@@ -1,8 +1,9 @@
+import { appUrl } from '../app-url';
 import { jsonWrite, serviceJson } from '../persist/service';
 import { acceptInventory } from './store';
 import type { PrintRecord, PrintRequest } from './model';
 
-const path = '/api/filament-inventory/prints', key = 'orca.inventory.pending-prints';
+const path = appUrl('/api/filament-inventory/prints'), key = 'orca.inventory.pending-prints';
 const pending = new Map<string, PrintRequest>();
 try {
   const saved: unknown = JSON.parse(sessionStorage.getItem(key) ?? '[]');
