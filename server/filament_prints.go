@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -23,12 +25,13 @@ type filamentPrintUsage struct {
 }
 
 type filamentPrintRecord struct {
-	ID     string               `json:"id"`
-	JobID  string               `json:"jobId"`
-	Name   string               `json:"name"`
-	At     int64                `json:"at"`
-	Usage  []filamentPrintUsage `json:"usage"`
-	Digest string               `json:"digest"`
+	ID      string               `json:"id"`
+	JobID   string               `json:"jobId"`
+	SliceID string               `json:"sliceId,omitempty"`
+	Name    string               `json:"name"`
+	At      int64                `json:"at"`
+	Usage   []filamentPrintUsage `json:"usage"`
+	Digest  string               `json:"digest"`
 }
 
 type filamentPrintLedger struct {
@@ -54,8 +57,25 @@ func (s *Server) filamentPrintRoutes(mux *http.ServeMux) {
 				return
 			}
 			rows := []filamentPrintRecord{}
+			job := r.URL.Query().Get("jobId")
+			identity := job
+			if job != "" {
+				if slice, err := s.filamentSlice(d, job); err == nil {
+					identity = slice.ID
+				} else if !errors.Is(err, os.ErrNotExist) {
+					workspaceFailure(w, 503, "print_history_unavailable", err.Error(), "retry_storage", 0)
+					return
+				}
+			}
 			for _, row := range ledger.Prints {
-				if job := r.URL.Query().Get("jobId"); job == "" || row.JobID == job {
+				rowIdentity := row.SliceID
+				if rowIdentity == "" {
+					rowIdentity = row.JobID
+					if kept, err := readFilamentSlice(filepath.Join(s.workspace.root, "filament-slices"), row.JobID); err == nil {
+						rowIdentity = kept.ID
+					}
+				}
+				if job == "" || row.JobID == job || rowIdentity == identity {
 					rows = append(rows, row)
 				}
 			}
@@ -112,42 +132,26 @@ func (s *Server) recordFilamentPrint(w http.ResponseWriter, r *http.Request) {
 			workspaceFailure(w, 409, "revision_conflict", "Inventory changed. Reload and review the remaining weights before recording this print.", "reload_and_reapply", value.Revision)
 			return
 		}
-		job := s.jobs.Get(in.JobID)
-		if job == nil {
-			workspaceFailure(w, 410, "inventory_slice_unavailable", "This slice is no longer available. Slice the plate again before recording a print.", "slice_again", value.Revision)
-			return
-		}
-		view := job.View()
-		var record struct {
-			Statistics struct {
-				Extruders []struct {
-					Slot  *int     `json:"extruder_id"`
-					Grams *float64 `json:"used_filament_g"`
-				} `json:"per_extruder"`
-			} `json:"statistics"`
-		}
-		if view.State != StateDone || view.Request.Calib != "" || json.Unmarshal(view.Slice, &record) != nil || len(record.Statistics.Extruders) == 0 || len(record.Statistics.Extruders) > 256 {
-			workspaceFailure(w, 400, "invalid_inventory_print", "A completed plate slice with filament weight estimates is required.", "slice_again", value.Revision)
+		slice, err := s.filamentSlice(d, in.JobID)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				workspaceFailure(w, 410, "inventory_slice_unavailable", "This slice is no longer available. Open its saved project version before recording a print.", "open_saved_slice", value.Revision)
+			} else if errors.Is(err, errInvalidFilamentSlice) {
+				workspaceFailure(w, 400, "invalid_inventory_print", err.Error(), "slice_again", value.Revision)
+			} else {
+				workspaceFailure(w, 503, "inventory_estimates_unavailable", "Saved filament estimates could not be read. Retry this recording.", "retry_storage", value.Revision)
+			}
 			return
 		}
 		used := map[string]float64{}
-		seen := map[int]bool{}
-		for _, extruder := range record.Statistics.Extruders {
-			if extruder.Slot == nil || extruder.Grams == nil || *extruder.Slot < 0 || *extruder.Slot > 255 || seen[*extruder.Slot] || math.IsNaN(*extruder.Grams) || math.IsInf(*extruder.Grams, 0) || *extruder.Grams < 0 || *extruder.Grams > 1000000 {
-				workspaceFailure(w, 400, "invalid_inventory_print", "This slice has invalid filament estimates. Slice the plate again.", "slice_again", value.Revision)
-				return
-			}
-			seen[*extruder.Slot] = true
-			if *extruder.Grams == 0 {
-				continue
-			}
-			id := assignments[*extruder.Slot]
+		for _, extruder := range slice.Usage {
+			id := assignments[extruder.Slot]
 			if id == "" {
 				workspaceFailure(w, 400, "invalid_inventory_print", "Select an inventory spool for every filament used by this slice.", "review_print", value.Revision)
 				return
 			}
-			delete(assignments, *extruder.Slot)
-			used[id] += *extruder.Grams
+			delete(assignments, extruder.Slot)
+			used[id] += extruder.Grams
 		}
 		if len(used) == 0 || len(assignments) != 0 {
 			workspaceFailure(w, 400, "invalid_inventory_print", "Spool assignments must match the filaments used by this slice.", "review_print", value.Revision)
@@ -179,7 +183,7 @@ func (s *Server) recordFilamentPrint(w http.ResponseWriter, r *http.Request) {
 			workspaceFailure(w, 409, "inventory_spool_missing", "A selected spool was deleted. Choose another spool before recording this print.", "review_print", value.Revision)
 			return
 		}
-		row := filamentPrintRecord{ID: in.PrintID, JobID: in.JobID, Name: in.Name, At: time.Now().UnixMilli(), Usage: usage, Digest: digest}
+		row := filamentPrintRecord{ID: in.PrintID, JobID: in.JobID, SliceID: slice.ID, Name: in.Name, At: time.Now().UnixMilli(), Usage: usage, Digest: digest}
 		ledger.Prints[in.PrintID] = row
 		inventoryDoc, _ := json.Marshal(inventory)
 		ledgerDoc, _ := json.Marshal(ledger)

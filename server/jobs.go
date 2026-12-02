@@ -101,6 +101,7 @@ const maxEventBytes = 8 << 20
 
 type Job struct {
 	ID             string
+	SliceID        string
 	Client         string
 	Dir            string
 	Request        JobRequest
@@ -144,6 +145,7 @@ type Job struct {
 
 type JobView struct {
 	ID             string          `json:"id"`
+	SliceID        string          `json:"slice_id,omitempty"`
 	Stage          string          `json:"stage,omitempty"`
 	Progress       *float64        `json:"progress,omitempty"`
 	State          JobState        `json:"state"`
@@ -183,6 +185,10 @@ func (j *Job) snapshotView() JobView {
 	v := JobView{ID: j.ID, RetryOf: j.RetryOf, State: j.state.legacy(), LifecycleState: j.state, Created: j.Created, Error: j.errMsg, ErrorCode: j.errCode, ExitCode: j.exitCode,
 		Stage: j.stage, Progress: j.progress, Request: j.Request, QueuePosition: j.queuePosition, ETA: j.eta, EventsURL: "/api/jobs/" + j.ID + "/events", Slice: j.slice,
 		ResultReady: j.resultReady && !j.state.Finished()}
+	v.SliceID = j.SliceID
+	if v.SliceID == "" {
+		v.SliceID = j.ID
+	}
 	if !j.started.IsZero() {
 		t := j.started
 		v.Started = &t
@@ -566,6 +572,9 @@ func (m *JobManager) Remove(j *Job) error {
 }
 
 func (m *JobManager) removeLocked(j *Job) error {
+	if err := m.keepFilamentSlice(j); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(j.Dir); err != nil {
 		return err
 	}

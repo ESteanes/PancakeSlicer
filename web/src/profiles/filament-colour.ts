@@ -39,13 +39,19 @@ export function setSlotColour(slot: number, colour: string, printer = getState()
   return editSetup(printer, (setup) => ({ ...setup, slots: setup.slots.map((x) => (x.id === id ? { ...x, colour: value } : x)) }));
 }
 
+const trayWrites = new Map<string, Promise<void>>();
 export async function applySlotColour(slot: number, colour: string, printer = getState().printer): Promise<string | undefined> {
   const s = getState(), value = hex(colour), target = slotAt(s, printer, slot), connection = s.printerConnections.connections.find((c) => c.printer === printer);
   if (!value) throw new Error('Pick a color first.');
   if (connection?.kind === 'bambu-lan' && reportedTray(s, slot, printer)) {
-    const r = await mutation(appUrl(`/api/printer-connections/${encodeURIComponent(printer)}/tray`), { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slot: target?.tray, colour: value, filament: target?.filament ?? '' }) });
-    if (!r.ok) throw await responseError(r);
+    const key = JSON.stringify([printer, target?.tray]);
+    const write = (trayWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
+      const r = await mutation(appUrl(`/api/printer-connections/${encodeURIComponent(printer)}/tray`), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slot: target?.tray, colour: value, filament: target?.filament ?? '' }) });
+      if (!r.ok) throw await responseError(r);
+    });
+    trayWrites.set(key, write);
+    try { await write; } finally { if (trayWrites.get(key) === write) trayWrites.delete(key); }
     return undefined;
   }
   await setSlotColour(slot, value, printer);

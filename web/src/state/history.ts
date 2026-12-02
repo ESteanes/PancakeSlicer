@@ -2,6 +2,8 @@ import { captureProjectProfiles } from '../profiles/project';
 import type * as THREE from 'three';
 import { plateSignature } from '../slice-input';
 import { getState, setState, type PlateObject, type State } from './store';
+import { documentStrip, recordWithStrip } from '../profiles/slots';
+import { adoptStrip } from '../profiles/slot-writes';
 
 const DOC_KEYS = [
   'objects', 'projectPlates', 'plateIndex', 'project', 'projectName', 'projectMaterials', 'projectPresets', 'projectSlotValues', 'projectSlots',
@@ -10,7 +12,7 @@ const DOC_KEYS = [
 ] as const satisfies readonly (keyof State)[];
 export type Doc = Pick<State, (typeof DOC_KEYS)[number]>;
 
-interface Step { name: string; before: Doc; after: Doc; merge?: string; at: number }
+interface Step { name: string; before: Doc; after: Doc; merge?: string; at: number; onRestore?(direction: 'undo' | 'redo'): void }
 
 export const MAX_STEPS = 100;
 export const MAX_RETAINED_BYTES = 512 * 2 ** 20;
@@ -41,9 +43,11 @@ export const sameContents = (a: Doc, b: Doc) => DOC_KEYS.every((k) => k === 'sel
 
 const listeners = new Set<() => void>();
 let version = 0;
+let editVersion = 0;
 const notify = () => { version++; listeners.forEach((l) => l()); };
 export const subscribeHistory = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 export const historyVersion = () => version;
+export const historyEditVersion = () => editVersion;
 
 export function captureUndo(): () => boolean {
   const step=undoStack.at(-1),document=generation,revision=version;
@@ -77,7 +81,11 @@ export function beginStep(name: string, merge?: string): () => void {
   };
 }
 
-function commit(name: string, before: Doc, merge?: string) {
+export function recordUndo(name: string, before: Doc, onRestore?: Step['onRestore']) {
+  commit(name, before, undefined, onRestore);
+}
+
+function commit(name: string, before: Doc, merge?: string, onRestore?: Step['onRestore']) {
   const after = snapshot();
   if (restoring || sameDoc(before, after) || sameContents(before, after)) return;
   const top = undoStack[undoStack.length - 1];
@@ -87,9 +95,10 @@ function commit(name: string, before: Doc, merge?: string) {
     top.at = now;
   } else {
     if (top && !sameDoc(top.after, before)) top.after = before;
-    undoStack.push({ name, before, after, merge, at: now });
+    undoStack.push({ name, before, after, merge, at: now, onRestore });
   }
   redoStack = [];
+  editVersion++;
   trim();
   notify();
 }
@@ -124,8 +133,12 @@ function trim() {
 function restore(doc: Doc) {
   restoring = true;
   try {
-    setState(doc);
-    void import('../profiles/slot-writes').then(async ({ adoptStrip }) => adoptStrip((await import('../profiles/slots')).documentStrip(doc)));
+    const before = getState(), strip = documentStrip(doc);
+    const record = strip && recordWithStrip({ ...before, ...doc }, strip);
+    const base = before.records.printers.find((p) => p.id === doc.printer), document = generation;
+    setState({ ...doc, ...(record ? { records: { ...before.records, printers: before.records.printers.map((p) => p.id === record.id ? record : p) } } : {}) });
+    if (record && base) adoptStrip(record, base,
+      () => generation === document && getState().printer === doc.printer && getState().records.printers.find((p) => p.id === record.id) === record);
     const s = getState();
     if (s.job.plateSignature && s.job.stale && plateSignature(s) === s.job.plateSignature)
       setState({ job: { ...s.job, stale: false } });
@@ -142,9 +155,11 @@ function restore(doc: Doc) {
 export function undo() {
   if (open || !undoStack.length) return;
   const st = undoStack.pop()!;
+  editVersion++;
   const now = snapshot();
   if (!sameDoc(st.after, now)) st.after = now;
   restore(st.before);
+  st.onRestore?.('undo');
   redoStack.push(st);
   notify();
 }
@@ -152,7 +167,9 @@ export function undo() {
 export function redo() {
   if (open || !redoStack.length) return;
   const st = redoStack.pop()!;
+  editVersion++;
   restore(st.after);
+  st.onRestore?.('redo');
   undoStack.push(st);
   notify();
 }

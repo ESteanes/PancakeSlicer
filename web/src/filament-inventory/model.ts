@@ -31,7 +31,7 @@ export function gramsPerMetre(spool: Dimensions): number | null {
 export interface FilamentUsage { slot: number; grams: number }
 export interface SpoolAssignment { slot: number; spoolId: string }
 export interface PrintRequest { printId: string; jobId: string; name: string; expectedRevision: number; assignments: SpoolAssignment[] }
-export interface PrintRecord { id: string; jobId: string; name: string; at: number; usage: { spoolId: string; name: string; grams: number }[] }
+export interface PrintRecord { id: string; jobId: string; sliceId?: string; name: string; at: number; usage: { spoolId: string; name: string; grams: number }[] }
 
 export function sliceFilamentUsage(record: unknown): FilamentUsage[] | null {
   const rows = (record as { statistics?: { per_extruder?: unknown } } | null)?.statistics?.per_extruder;

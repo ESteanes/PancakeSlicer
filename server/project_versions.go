@@ -32,14 +32,15 @@ type versionChange struct {
 	To    string `json:"to,omitempty"`
 }
 type versionSlice struct {
-	Key    string   `json:"key"`
-	Job    string   `json:"job"`
-	At     int64    `json:"at"`
-	TimeS  *float64 `json:"timeS,omitempty"`
-	Grams  *float64 `json:"grams,omitempty"`
-	Layers *float64 `json:"layers,omitempty"`
-	Mm     *float64 `json:"mm,omitempty"`
-	Supp   *float64 `json:"supportG,omitempty"`
+	Key       string   `json:"key"`
+	Job       string   `json:"job"`
+	SourceJob string   `json:"sourceJob,omitempty"`
+	At        int64    `json:"at"`
+	TimeS     *float64 `json:"timeS,omitempty"`
+	Grams     *float64 `json:"grams,omitempty"`
+	Layers    *float64 `json:"layers,omitempty"`
+	Mm        *float64 `json:"mm,omitempty"`
+	Supp      *float64 `json:"supportG,omitempty"`
 }
 type projectVersion struct {
 	ID       uint64          `json:"id"`
@@ -502,7 +503,7 @@ func (s *Server) versionRoutes(mux *http.ServeMux) {
 				}
 			}
 			v.Sealed = true
-			v.Slice = &versionSlice{Key: key, Job: j.ID, At: time.Now().UnixMilli()}
+			v.Slice = &versionSlice{Key: key, Job: j.ID, SourceJob: view.SliceID, At: time.Now().UnixMilli()}
 			sliceNumbers(view.Slice, v.Slice)
 			if !st.storeHistory(w, d, id, x) {
 				return
@@ -531,7 +532,10 @@ func (s *Server) versionRoutes(mux *http.ServeMux) {
 			}
 			var j *Job
 			if err == nil {
-				j, err = s.jobs.Rehydrate(s.clientIP(r), request, src, record)
+				if v.Slice.SourceJob == "" {
+					v.Slice.SourceJob = v.Slice.Job
+				}
+				j, err = s.jobs.Rehydrate(s.clientIP(r), request, src, record, v.Slice.SourceJob)
 			}
 			if err != nil {
 				log.Printf("project %s version %d slice: %v", id, v.ID, err)
@@ -597,7 +601,7 @@ func copyKeptSlice(src, dst string) error {
 	return nil
 }
 
-func (m *JobManager) Rehydrate(client string, request JobRequest, src string, record json.RawMessage) (*Job, error) {
+func (m *JobManager) Rehydrate(client string, request JobRequest, src string, record json.RawMessage, sliceID string) (*Job, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return nil, err
@@ -613,12 +617,15 @@ func (m *JobManager) Rehydrate(client string, request JobRequest, src string, re
 		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	code := 0
-	j := &Job{ID: id, Client: client, Dir: dir, Request: request, Created: time.Now(), state: StateIdle, changed: make(chan struct{}),
+	j := &Job{ID: id, SliceID: sliceID, Client: client, Dir: dir, Request: request, Created: time.Now(), state: StateIdle, changed: make(chan struct{}),
 		stageHistory: m.stages, stageDurations: map[string]float64{}, slice: record, exitCode: &code}
 	for _, s := range []JobState{StateQueued, StatePreparing, StateDone} {
 		if !j.setState(s, "") {
 			return nil, errors.Join(errors.New("job state rejected"), os.RemoveAll(dir))
 		}
+	}
+	if err := m.keepFilamentSlice(j); err != nil {
+		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	m.mu.Lock()
 	m.jobs[id] = j

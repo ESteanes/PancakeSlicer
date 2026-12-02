@@ -12,12 +12,12 @@ import './inventory.css';
 
 export default function RecordPrintDialog({ close }: { close(): void }) {
   const [source] = useState(getState), inventory = useInventory();
-  const jobId = source.job.id ?? '';
+  const jobId = source.job.status?.slice_id ?? source.job.id ?? '';
   const [command, setCommand] = useState<PrintRequest | null>(() => pendingPrint(jobId));
   const [records, setRecords] = useState<PrintRecord[]>([]), [recorded, setRecorded] = useState<PrintRecord | null>(null);
   const [loading, setLoading] = useState(true), [saving, setSaving] = useState(false), [repeat, setRepeat] = useState(false);
   const [error, setError] = useState<string | null>(null), [code, setCode] = useState<string>();
-  const fresh = useStore((s) => canExport(s) && !s.job.calib && s.job.id === jobId && s.job.plateSignature === source.job.plateSignature && JSON.stringify(s.slotSpools) === JSON.stringify(source.slotSpools));
+  const fresh = useStore((s) => canExport(s) && !s.job.calib && s.job.id === source.job.id && s.job.plateSignature === source.job.plateSignature && JSON.stringify(s.slotSpools) === JSON.stringify(source.slotSpools));
   const usage = sliceFilamentUsage(source.job.status?.record);
   const assignments = command?.assignments ?? (usage ?? []).map((row) => ({ slot: row.slot, spoolId: source.slotSpools[row.slot] ?? '' }));
   const totals = spoolUsage(usage ?? [], assignments);

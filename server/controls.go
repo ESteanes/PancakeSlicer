@@ -171,6 +171,9 @@ func (m *JobManager) quotaLocked() error {
 var durationBounds = [...]float64{1, 5, 15, 30, 60, 300, 900, 3600}
 
 func (m *JobManager) completed(j *Job) {
+	if err := m.keepFilamentSlice(j); err != nil {
+		log.Printf("job %s filament estimates: %v", j.ID, err)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cfg.Metrics {
