@@ -50,7 +50,7 @@ services:
     ports:
       - "127.0.0.1:20120:20120"
     volumes:
-      - ../web:/src/web:ro
+      - ../web:/src/web
       - ../server:/src/server:ro
       - ../engine/resources:/src/engine/resources:ro
       - web-node-modules:/src/web/node_modules

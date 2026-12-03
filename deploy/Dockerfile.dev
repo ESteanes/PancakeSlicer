@@ -12,6 +12,8 @@
 # synchronized by Compose Watch; each change restarts the container, whose startup
 # command rebuilds Go using a persistent cache. Regular source edits do not rebuild
 # the image. Keep --watch enabled for automatic backend updates.
+# The frontend bind mount is writable so Docker can create its node_modules mount
+# point on a clean checkout; dependencies themselves stay in a named volume.
 # After changing package.json or package-lock.json, reinstall frontend dependencies:
 #   docker compose -f deploy/docker-compose.dev.yml restart web
 #
