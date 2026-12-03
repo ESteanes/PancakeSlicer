@@ -1,0 +1,65 @@
+name: pancakeslicer-dev
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.dev
+      target: server
+      args:
+        BASE_IMAGE: ${PANCAKE_BASE_IMAGE:-zimengxiong/pancakeslicer:latest}
+    init: true
+    environment:
+      ORCA_WEB_LISTEN: 0.0.0.0:20198
+      ORCA_WEB_TOOL: /app/engine/nonplanar_slice_tool
+      ORCA_WEB_RESOURCES: /app/engine/resources
+      ORCA_WEB_SURFACE_MANIFEST: /app/engine/surface-manifest.json
+      ORCA_WEB_ARTIFACT_QUALIFICATION: /app/engine/artifact-qualification.ready
+      ORCA_WEB_SUPPORT_FINS_NODE: /usr/bin/node
+      ORCA_WEB_SUPPORT_FINS_CLI: /src/server/support-fins/support-fins.mjs
+      ORCA_WEB_DATA_DIR: /data/library
+      ORCA_WEB_JOB_ROOT: /data/jobs
+      ORCA_BUILD_REVISION: dev
+      ORCA_BUILD_IMAGE: pancakeslicer-dev
+      GOCACHE: /cache/go-build
+    ports:
+      - "127.0.0.1:20198:20198"
+    volumes:
+      - dev-data:/data
+      - go-build:/cache/go-build
+    develop:
+      watch:
+        - action: sync+restart
+          path: ../server
+          target: /src/server
+          initial_sync: true
+          ignore:
+            - .gocache/
+            - orca-webapp-server
+            - server
+            - bin/
+            - data/
+            - .env
+            - .env.*
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.dev
+      target: web
+    init: true
+    environment:
+      ORCA_API: http://server:20198
+    ports:
+      - "127.0.0.1:20120:20120"
+    volumes:
+      - ../web:/src/web:ro
+      - ../server:/src/server:ro
+      - ../engine/resources:/src/engine/resources:ro
+      - web-node-modules:/src/web/node_modules
+      - npm-cache:/root/.npm
+    depends_on:
+      - server
+volumes:
+  dev-data:
+  go-build:
+  web-node-modules:
+  npm-cache:

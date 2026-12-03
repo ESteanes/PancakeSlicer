@@ -1,0 +1,50 @@
+# Development containers for editing the frontend and Go server without rebuilding
+# the slicing engine. The server target includes Go and a prebuilt Linux engine;
+# the web target runs Vite. Both are configured by docker-compose.dev.yml.
+# Use Dockerfile.fast when you want to package an application image instead.
+#
+# Run from the repository root with Docker and Compose Watch available:
+#   docker compose -f deploy/docker-compose.dev.yml up --build --watch
+# Open http://localhost:20120. The backend is also available on localhost:20198.
+# Node, Go and the Linux engine run inside containers; no desktop app is needed.
+#
+# Frontend source is bind-mounted and Vite hot-reloads edits. Server source is
+# synchronized by Compose Watch; each change restarts the container, whose startup
+# command rebuilds Go using a persistent cache. Regular source edits do not rebuild
+# the image. Keep --watch enabled for automatic backend updates.
+# After changing package.json or package-lock.json, reinstall frontend dependencies:
+#   docker compose -f deploy/docker-compose.dev.yml restart web
+#
+# The first image build installs runtime tools and downloads the engine. To choose
+# a compatible published or local base image, set PANCAKE_BASE_IMAGE for Compose:
+#   PANCAKE_BASE_IMAGE=pancakeslicer:known-good docker compose -f deploy/docker-compose.dev.yml up --build --watch
+# Rebuild when changing this Dockerfile or the base image. Engine changes themselves
+# need the root Dockerfile; its output can then be used as PANCAKE_BASE_IMAGE.
+#
+# Compose keeps development data, npm dependencies and the Go cache in separate
+# named volumes. Ctrl+C stops the foreground session. To remove its containers
+# while retaining those volumes:
+#   docker compose -f deploy/docker-compose.dev.yml down
+# Build context is the repository root. The server and web targets are separate
+# services; building this file without --target selects only the final web stage.
+ARG BASE_IMAGE=zimengxiong/pancakeslicer:latest
+FROM ${BASE_IMAGE} AS engine
+FROM golang:1.27.2-trixie@sha256:47667934874913a449b96faa7ef4777fa285d9ec29126ee80ed61c45b7cccf0e AS go
+
+FROM ubuntu:26.10@sha256:262df65c0ec6bf8d9dcc87454f4330a05fae4b97825f45854af3b136666584c2 AS server
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates ffmpeg nodejs util-linux gnu-coreutils libstdc++6 libgcc-s1 zlib1g \
+      libva2 libva-drm2 libexpat1 libx11-6 libjpeg-turbo8 libfontconfig1 liblzma5 \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/bin/gnustdbuf /usr/local/bin/stdbuf
+COPY --from=go /usr/local/go /usr/local/go
+COPY --from=engine /app/engine /app/engine
+RUN ldd /app/engine/nonplanar_slice_tool > /tmp/engine-libraries && ! grep -q 'not found' /tmp/engine-libraries
+ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local CGO_ENABLED=0
+WORKDIR /src/server
+COPY server ./
+CMD ["sh", "-c", "go build -mod=vendor -buildvcs=false -o /tmp/orca-webapp-server . && exec /tmp/orca-webapp-server"]
+
+FROM node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS web
+WORKDIR /src/web
+CMD ["sh", "-c", "npm ci --no-audit --no-fund && exec npm run dev -- --host 0.0.0.0"]

@@ -1,0 +1,107 @@
+# Package frontend and Go server changes using an existing PancakeSlicer engine.
+# The base image supplies the engine, resources, qualification and runtime
+# libraries. No C++ compilation or engine qualification is run by this build.
+# Use this for a runnable image of application changes. For continuous editing
+# with hot reload, use deploy/docker-compose.dev.yml instead.
+#
+# Run from the repository root:
+#   docker build -f Dockerfile.fast --progress=plain -t pancakeslicer:local .
+#   docker run --rm -p 127.0.0.1:6868:6868 -v pancakeslicer-local:/data pancakeslicer:local
+# Open http://localhost:6868. The named volume preserves application data.
+# Dockerfile.fast.dockerignore limits the build context and excludes host caches.
+#
+# BASE_IMAGE defaults to zimengxiong/pancakeslicer:latest. To reuse a compatible
+# release, digest, or locally built application image, add:
+#   --build-arg BASE_IMAGE=pancakeslicer:known-good
+# The base must contain the packaged engine, qualification, component metadata
+# and source archive. Local engine code/resource changes require the root
+# Dockerfile; only local files from engine/resources/images are used as UI assets.
+#
+# Add --platform linux/amd64 or --platform linux/arm64 to select the runtime.
+# Frontend tooling runs on the builder's native architecture and Go cross-compiles.
+# npm downloads and Go compilation use persistent BuildKit caches.
+# Optional build arguments: VERSION sets the reported image label (default local);
+# REVISION sets application source metadata (default derived from the source hash).
+# The source archive includes current frontend/server sources and the base image's
+# engine source archive. A Git checkout is not required.
+ARG BASE_IMAGE=zimengxiong/pancakeslicer:latest
+FROM ${BASE_IMAGE} AS engine
+
+FROM --platform=$BUILDPLATFORM node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS web
+WORKDIR /src
+COPY web/package.json web/package-lock.json web/
+RUN --mount=type=cache,target=/root/.npm npm ci --prefix web --no-audit --no-fund
+COPY web web
+COPY server/*.json server/
+COPY --from=engine /app/engine/resources engine/resources
+COPY engine/resources/images engine/resources/images
+RUN npm run build --prefix web
+
+FROM --platform=$BUILDPLATFORM golang:1.27.2-trixie@sha256:47667934874913a449b96faa7ef4777fa285d9ec29126ee80ed61c45b7cccf0e AS server
+WORKDIR /src
+COPY server server
+COPY web web
+COPY engine/resources/images engine/resources/images
+COPY Dockerfile.fast Dockerfile.fast.dockerignore LICENSE ./
+COPY --from=engine /app/engine/source.tar.gz reused-engine-source.tar.gz
+ARG TARGETOS
+ARG TARGETARCH
+ARG REVISION=local
+ARG VERSION=local
+RUN --mount=type=cache,target=/root/.cache/go-build set -eu; \
+    mkdir /out; \
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf /out/source.tar.gz .; \
+    source_sha=$(sha256sum /out/source.tar.gz | cut -d' ' -f1); \
+    revision="$REVISION"; if [ "$revision" = local ]; then revision="local-$source_sha"; fi; \
+    printf '%s\n' "$revision" > /out/REVISION.txt; \
+    cd server; \
+    CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -mod=vendor -buildvcs=false \
+      -ldflags "-s -w -X main.buildRevision=$revision -X main.buildImage=pancakeslicer:$VERSION -X main.buildSourceSHA256=$source_sha" \
+      -o /out/orca-webapp-server .
+
+FROM web AS package
+COPY --from=server /out /out/engine
+COPY --from=engine /app/engine/COMPONENTS.json /tmp/engine-components.json
+COPY --from=engine /app/web/third-party-licences.txt /tmp/engine-licences.txt
+COPY server/support-fins /out/engine/support-fins
+COPY server/schemas.json /out/engine/schemas.json
+COPY LICENSE web/dist/licence.txt
+ARG BASE_IMAGE
+RUN node --input-type=module <<'JS'
+import { chmodSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
+const revision = readFileSync('/out/engine/REVISION.txt', 'utf8').trim();
+const components = {
+  ...JSON.parse(readFileSync('/tmp/engine-components.json', 'utf8')),
+  client_source: revision,
+  server_source: revision,
+  server_binary_sha256: hash('/out/engine/orca-webapp-server'),
+  support_fins_sha256: hash('/out/engine/support-fins/support-fins.mjs'),
+  reused_engine_image: process.env.BASE_IMAGE,
+};
+for (const dir of ['/out/engine', 'web/dist']) writeFileSync(join(dir, 'COMPONENTS.json'), JSON.stringify(components, null, 2) + '\n');
+writeFileSync('web/dist/REVISION.txt', revision + '\n');
+const notices = 'web/dist/third-party-licences.txt';
+writeFileSync(notices, readFileSync(notices, 'utf8') + '\n\n' + readFileSync('/tmp/engine-licences.txt', 'utf8'));
+for (const suffix of ['.br', '.gz']) rmSync(notices + suffix, { force: true });
+const modes = path => {
+  const directory = statSync(path).isDirectory();
+  chmodSync(path, directory || path === '/out/engine/orca-webapp-server' ? 0o755 : 0o644);
+  if (directory) for (const name of readdirSync(path)) modes(join(path, name));
+};
+modes('/out/engine');
+modes('web/dist');
+JS
+
+FROM engine AS runtime
+ARG VERSION=local
+ARG REVISION=local
+LABEL org.opencontainers.image.version="${VERSION}" org.opencontainers.image.revision="${REVISION}"
+COPY --from=package /out/engine/ /app/engine/
+COPY --from=package /src/web/dist/ /app/web-local/
+ENV ORCA_WEB_STATIC=/app/web-local ORCA_WEB_SOURCE_ARCHIVE=/app/engine/source.tar.gz ORCA_WEB_SOURCE_URL= ORCA_BUILD_IMAGE=pancakeslicer:${VERSION}
+USER 65532:65532
+WORKDIR /app
+ENTRYPOINT ["/app/engine/orca-webapp-server"]
