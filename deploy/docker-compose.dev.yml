@@ -31,7 +31,6 @@ services:
         - action: sync+restart
           path: ../server
           target: /src/server
-          initial_sync: true
           ignore:
             - .gocache/
             - orca-webapp-server
