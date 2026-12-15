@@ -2,7 +2,7 @@ import { LIBRARY_SCHEMA, type LibraryRecords } from '../profiles/records';
 import type { DemoCatalog } from './resolver';
 import { NO_ENGINE, SAMPLE_JOB } from './config';
 import { GITHUB_URL } from '../build-info';
-import { migrateSpool, spoolError, validId, type Spool } from '../filament-inventory/model';
+import { spoolError, validId, type Spool } from '../filament-inventory/model';
 type Row = Record<string, any>;
 interface Seed { library: LibraryRecords; preferences: Row; session: Row; printCatalog: Row[]; projects: Row[] }
 interface DemoState { library: LibraryRecords; preferences: Row; session: Row; projects: Record<string, Row>; drafts: Record<string, Row>;
@@ -177,24 +177,38 @@ async function handle(request: Request): Promise<Response> {
     return json({ revision: s[path].revision, operationId: input.operationId });
   }
   if (path === 'filament-inventory/usage') {
-    const records = s.spoolUsage ?? {};
-    if (method === 'GET') return json(Object.values(records).filter(row => !url.searchParams.get('spoolId') || row.changes.some((change: Row) => change.spoolId === url.searchParams.get('spoolId'))).sort((a, b) => b.at - a.at));
+    const records: Record<string, Row> = s.spoolUsage ?? {};
+    const failure = (status: number, code: string, error: string, recovery: string, revision = 0) => json({ error, name: code === 'revision_conflict' ? 'ProjectConflictError' : 'WorkspaceError', code, recovery, revision }, status);
+    const visible = ({ digest: _, ...row }: Row) => row;
+    if (method === 'GET') {
+      const spoolId = url.searchParams.get('spoolId');
+      return json(Object.values(records).filter(row => !spoolId || row.changes.some((change: Row) => change.spoolId === spoolId))
+        .sort((a, b) => (b.sequence ?? 0) - (a.sequence ?? 0) || b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)).map(visible));
+    }
     if (method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
     const input = await body(request);
-    if (!validId(input.operationId) || !validId(input.spoolId) || !['usage', 'correction'].includes(input.kind) || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0 || !Number.isFinite(input.grams) || input.grams < 0 || input.kind === 'usage' && input.grams === 0 || input.grams > 1000000 || typeof input.note !== 'string' || input.note.length > 500) return json({ error: 'Invalid spool adjustment.', code: 'invalid_spool_usage' }, 400);
+    if (!validId(input.operationId) || !validId(input.spoolId) || !['usage', 'correction'].includes(input.kind) || input.kind === 'correction' && (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) || !Number.isFinite(input.grams) || input.grams < 0 || input.kind === 'usage' && input.grams === 0 || input.grams > 1000000 || typeof input.note !== 'string' || input.note.length > 500)
+      return failure(400, 'invalid_spool_usage', 'Provide a spool, amount, usage or correction, inventory revision and operation ID.', 'review_spool');
     const digest = JSON.stringify([input.spoolId, input.kind, input.grams, input.note]), prior = records[input.operationId];
-    const inventory = s.inventory ?? { revision: 0, document: { spools: [] } };
-    if (prior) return prior.digest === digest ? json({ usage: prior, ...inventory }) : json({ error: 'This usage ID was used for different details.', code: 'spool_usage_conflict' }, 409);
-    if (inventory.revision !== input.expectedRevision) return json({ error: 'Inventory changed. Reload before adjusting stock.', code: 'revision_conflict' }, 409);
-    const spools: Spool[] = inventory.document.spools.map(migrateSpool), spool = spools.find(row => row.id === input.spoolId);
-    if (!spool) return json({ error: 'The selected spool no longer exists.', code: 'inventory_spool_missing' }, 409);
-    const before = spool.remainingGrams, after = Math.round((input.kind === 'correction' ? input.grams : before - input.grams) * 1000000) / 1000000;
-    if (after < 0 || after > spool.capacityGrams) return json({ error: 'The amount exceeds the spool balance or capacity.', code: 'insufficient_filament' }, 409);
-    spool.remainingGrams = after;
-    const usage = { id: input.operationId, kind: input.kind, note: input.note, at: Date.now(), digest, changes: [{ spoolId: spool.id, name: spool.name, beforeGrams: before, afterGrams: after }] };
+    const inventory = s.inventory ?? { revision: 0, document: null };
+    if (prior) return prior.digest === digest ? json({ usage: visible(prior), ...inventory }) : failure(409, 'spool_usage_conflict', 'This usage ID was already recorded with different details.', 'review_spool', inventory.revision);
+    if (input.kind === 'correction' && inventory.revision !== input.expectedRevision) return failure(409, 'revision_conflict', 'Inventory changed. Review the latest balance and save again.', 'reload_and_reapply', inventory.revision);
+    const spools: Spool[] = structuredClone(inventory.document?.spools ?? []), spool = spools.find(row => row.id === input.spoolId);
+    if (!spool) return failure(409, 'inventory_spool_missing', 'A selected spool no longer exists. Reload inventory.', 'reload_and_reapply', inventory.revision);
+    const before = spool.remainingGrams, change: Row = { spoolId: spool.id, name: spool.name, beforeGrams: before, afterGrams: 0, requestedGrams: input.grams };
+    if (input.kind === 'correction') {
+      change.afterGrams = Math.round(input.grams * 1000000) / 1000000;
+      if (change.afterGrams > spool.capacityGrams) return failure(409, 'remaining_exceeds_capacity', `Measured remaining filament can’t exceed ${spool.name}’s capacity of ${spool.capacityGrams} g.`, 'review_spool', inventory.revision);
+    } else {
+      change.afterGrams = Math.round((before - input.grams) * 1000000) / 1000000;
+      if (change.afterGrams < 0) { change.shortfallGrams = Math.round(-change.afterGrams * 1000000) / 1000000; change.afterGrams = 0; }
+    }
+    spool.remainingGrams = change.afterGrams;
+    const sequence = Math.max(0, ...Object.values(records).map(row => row.sequence ?? 0)) + 1;
+    const usage = { id: input.operationId, kind: input.kind, note: input.note, at: Date.now(), sequence, digest, changes: [change] };
     s.spoolUsage = { ...records, [input.operationId]: usage };
     s.inventory = { revision: inventory.revision + 1, document: { spools } }; save(s);
-    return json({ usage, ...s.inventory });
+    return json({ usage: visible(usage), ...s.inventory });
   }
   if (path === 'filament-inventory') {
     const inventory = s.inventory ?? { revision: 0, document: { spools: [] } };
@@ -206,7 +220,7 @@ async function handle(request: Request): Promise<Response> {
     const receipt = s.inventoryOperations?.[input.operationId], encoded = JSON.stringify({ operationId: input.operationId, expectedRevision: input.expectedRevision, document });
     if (receipt) return receipt.input === encoded ? json(receipt.response) : json({ error: 'Heads up — this operationId was already used for different data.', code: 'operation_conflict', recovery: 'reload_and_reapply' }, 409);
     if (input.expectedRevision !== inventory.revision) return json({ error: 'Heads up — someone else changed saved filament-inventory. Reload before applying your changes!', code: 'revision_conflict', recovery: 'reload_and_reapply', ...inventory }, 409);
-    if ((inventory.document.spools as Spool[]).some(old => document.spools.some(spool => spool.id === old.id && spool.remainingGrams !== old.remainingGrams))) return json({ error: 'Use Record usage or Correct remaining to change a balance.', code: 'spool_balance_changed' }, 409);
+    if ((inventory.document.spools as Spool[]).some(old => document.spools.some(spool => spool.id === old.id && spool.remainingGrams !== old.remainingGrams))) return json({ error: 'Use Record usage or Correct remaining to change an existing spool’s balance.', name: 'WorkspaceError', code: 'spool_balance_changed', recovery: 'record_spool_usage', revision: inventory.revision }, 409);
     const response = { revision: inventory.revision + 1, operationId: input.operationId };
     s.inventory = { revision: response.revision, document };
     s.inventoryOperations ??= {};

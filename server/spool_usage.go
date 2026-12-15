@@ -7,22 +7,26 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"time"
 )
 
 type spoolMovement struct {
-	SpoolID string  `json:"spoolId"`
-	Name    string  `json:"name"`
-	Before  float64 `json:"beforeGrams"`
-	After   float64 `json:"afterGrams"`
+	SpoolID   string  `json:"spoolId"`
+	Name      string  `json:"name"`
+	Before    float64 `json:"beforeGrams"`
+	After     float64 `json:"afterGrams"`
+	Requested float64 `json:"requestedGrams"`
+	Shortfall float64 `json:"shortfallGrams,omitempty"`
 }
 
 type spoolMovementBatch struct {
-	ID      string          `json:"id"`
-	Kind    string          `json:"kind"`
-	Note    string          `json:"note"`
-	At      int64           `json:"at"`
-	Changes []spoolMovement `json:"changes"`
+	ID       string          `json:"id"`
+	Kind     string          `json:"kind"`
+	Note     string          `json:"note"`
+	At       int64           `json:"at"`
+	Sequence uint64          `json:"sequence"`
+	Changes  []spoolMovement `json:"changes"`
 }
 
 type savedSpoolMovement struct {
@@ -41,7 +45,7 @@ func readSpoolMovements(d *workspaceData) (map[string]savedSpoolMovement, error)
 	rows := map[string]savedSpoolMovement{}
 	if raw := d.Values["spool-usage"].Document; raw != nil {
 		if json.Unmarshal(raw, &rows) != nil || rows == nil {
-			return nil, errors.New("Spool usage history could not be read.")
+			return nil, &spoolUsageFailure{500, "spool_usage_unreadable", "Saved spool usage history could not be read."}
 		}
 	}
 	return rows, nil
@@ -60,14 +64,17 @@ func changeSpoolBalances(d *workspaceData, id, digest string, revision *uint64, 
 		return prior.spoolMovementBatch, value, nil
 	}
 	if revision != nil && value.Revision != *revision {
-		return spoolMovementBatch{}, value, &spoolUsageFailure{409, "revision_conflict", "Inventory changed. Reload the latest balance before recording usage."}
+		return spoolMovementBatch{}, value, &spoolUsageFailure{409, "revision_conflict", "Inventory changed. Review the latest balance and save again."}
+	}
+	if value.Document == nil {
+		return spoolMovementBatch{}, value, &spoolUsageFailure{409, "inventory_spool_missing", "A selected spool no longer exists. Reload inventory."}
 	}
 	var inventory filamentInventory
 	raw, err := filamentInventoryDocument(value.Document)
 	if err != nil || json.Unmarshal(raw, &inventory) != nil {
-		return spoolMovementBatch{}, value, errors.New("Saved spool inventory could not be read.")
+		return spoolMovementBatch{}, value, &spoolUsageFailure{500, "inventory_unreadable", "Saved spool inventory could not be read."}
 	}
-	batch := spoolMovementBatch{ID: id, Kind: kind, Note: note, At: time.Now().UnixMilli(), Changes: []spoolMovement{}}
+	batch := spoolMovementBatch{ID: id, Kind: kind, Note: note, At: time.Now().UnixMilli(), Sequence: d.Values["spool-usage"].Revision + 1, Changes: []spoolMovement{}}
 	for _, spool := range inventory.Spools {
 		quantity, ok := quantities[spool.ID]
 		if !ok {
@@ -76,16 +83,22 @@ func changeSpoolBalances(d *workspaceData, id, digest string, revision *uint64, 
 		if math.IsNaN(quantity) || math.IsInf(quantity, 0) || quantity < 0 || quantity > 1000000 {
 			return batch, value, &spoolUsageFailure{400, "invalid_spool_usage", "Enter a valid filament amount in grams."}
 		}
-		after := quantity
-		if kind != "correction" {
-			after = *spool.RemainingGrams - quantity
+		before := *spool.RemainingGrams
+		movement := spoolMovement{SpoolID: spool.ID, Name: spool.Name, Before: before, Requested: quantity}
+		if kind == "correction" {
+			movement.After = math.Round(quantity*1000000) / 1000000
+			if movement.After > *spool.CapacityGrams {
+				return batch, value, &spoolUsageFailure{409, "remaining_exceeds_capacity", fmt.Sprintf("Measured remaining filament can’t exceed %s’s capacity of %s g.", spool.Name, strconv.FormatFloat(*spool.CapacityGrams, 'f', -1, 64))}
+			}
+		} else {
+			movement.After = math.Round((before-quantity)*1000000) / 1000000
+			if movement.After < 0 {
+				movement.Shortfall = math.Round(-movement.After*1000000) / 1000000
+				movement.After = 0
+			}
 		}
-		after = math.Round(after*1000000) / 1000000
-		if after < 0 || after > *spool.CapacityGrams {
-			return batch, value, &spoolUsageFailure{409, "insufficient_filament", fmt.Sprintf("The remaining amount on %s must be between zero and its capacity.", spool.Name)}
-		}
-		batch.Changes = append(batch.Changes, spoolMovement{spool.ID, spool.Name, *spool.RemainingGrams, after})
-		*spool.RemainingGrams = after
+		batch.Changes = append(batch.Changes, movement)
+		*spool.RemainingGrams = movement.After
 	}
 	if len(batch.Changes) != len(quantities) || len(quantities) == 0 {
 		return batch, value, &spoolUsageFailure{409, "inventory_spool_missing", "A selected spool no longer exists. Reload inventory."}
@@ -100,12 +113,22 @@ func changeSpoolBalances(d *workspaceData, id, digest string, revision *uint64, 
 }
 
 func spoolUsageError(w http.ResponseWriter, err error) {
+	spoolUsageErrorAt(w, err, 0)
+}
+
+func spoolUsageErrorAt(w http.ResponseWriter, err error, revision uint64) {
 	var failure *spoolUsageFailure
 	if errors.As(err, &failure) {
-		workspaceFailure(w, failure.status, failure.code, failure.message, "review_spool", 0)
+		recovery := "review_spool"
+		if failure.status >= 500 {
+			recovery = "export_and_repair"
+		} else if failure.code == "revision_conflict" || failure.code == "inventory_spool_missing" {
+			recovery = "reload_and_reapply"
+		}
+		workspaceFailure(w, failure.status, failure.code, failure.message, recovery, revision)
 		return
 	}
-	workspaceFailure(w, 503, "spool_usage_unavailable", err.Error(), "retry_storage", 0)
+	workspaceFailure(w, 500, "spool_data_unavailable", err.Error(), "retry_storage", revision)
 }
 
 func (s *Server) spoolUsageRoutes(mux *http.ServeMux) {
@@ -125,7 +148,15 @@ func (s *Server) spoolUsageRoutes(mux *http.ServeMux) {
 					}
 				}
 			}
-			sort.Slice(out, func(i, j int) bool { return out[i].At > out[j].At })
+			sort.Slice(out, func(i, j int) bool {
+				if out[i].Sequence != out[j].Sequence {
+					return out[i].Sequence > out[j].Sequence
+				}
+				if out[i].At != out[j].At {
+					return out[i].At > out[j].At
+				}
+				return out[i].ID > out[j].ID
+			})
 			writeJSON(w, 200, out)
 		})
 	})
@@ -141,19 +172,28 @@ func (s *Server) spoolUsageRoutes(mux *http.ServeMux) {
 		if !workspaceDecode(w, r, &in) {
 			return
 		}
-		if !workspaceID(in.OperationID) || !workspaceID(in.SpoolID) || in.ExpectedRevision == nil || in.Grams == nil || !inventoryText(in.Note, false, 500) || (in.Kind != "usage" && in.Kind != "correction") || *in.Grams < 0 || in.Kind == "usage" && *in.Grams == 0 || *in.Grams > 1000000 {
+		if !workspaceID(in.OperationID) || !workspaceID(in.SpoolID) || in.Kind == "correction" && in.ExpectedRevision == nil || in.Grams == nil || !inventoryText(in.Note, false, 500) || (in.Kind != "usage" && in.Kind != "correction") || *in.Grams < 0 || in.Kind == "usage" && *in.Grams == 0 || *in.Grams > 1000000 {
 			workspaceFailure(w, 400, "invalid_spool_usage", "Provide a spool, amount, usage or correction, inventory revision and operation ID.", "review_spool", 0)
 			return
 		}
 		digest := workspaceDigest([]any{in.SpoolID, in.Kind, *in.Grams, in.Note})
+		revision := in.ExpectedRevision
+		if in.Kind != "correction" {
+			revision = nil
+		}
 		s.workspace.locked(w, func(d *workspaceData) {
-			batch, value, err := changeSpoolBalances(d, in.OperationID, digest, in.ExpectedRevision, in.Kind, in.Note, map[string]float64{in.SpoolID: *in.Grams})
+			prior := d.Values["filament-inventory"].Revision
+			batch, value, err := changeSpoolBalances(d, in.OperationID, digest, revision, in.Kind, in.Note, map[string]float64{in.SpoolID: *in.Grams})
 			if err != nil {
-				spoolUsageError(w, err)
+				spoolUsageErrorAt(w, err, value.Revision)
+				return
+			}
+			if value.Revision == prior {
+				writeJSON(w, 200, map[string]any{"usage": batch, "revision": value.Revision, "document": value.Document})
 				return
 			}
 			if err = s.workspace.save(d); err != nil {
-				workspaceFailure(w, storageStatus(err), "workspace_write_failed", "Spool usage could not be saved. Retry the same operation.", "retry_same_operation", value.Revision)
+				workspaceFailure(w, storageStatus(err), "workspace_write_failed", "Spool usage could not be saved. Retry the same operation.", "retry_same_operation", prior)
 				return
 			}
 			writeJSON(w, 200, map[string]any{"usage": batch, "revision": value.Revision, "document": value.Document})

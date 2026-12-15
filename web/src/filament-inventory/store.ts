@@ -26,6 +26,7 @@ const listeners = new Set<() => void>();
 const publish = (patch: Partial<Snapshot>) => { current = { ...current, ...patch }; listeners.forEach((listener) => listener()); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const useInventory = () => useSyncExternalStore(subscribe, () => current);
+export const inventorySnapshot = () => current;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function readInventory(value: unknown): { revision: number; document: Inventory } {
@@ -73,6 +74,12 @@ export function loadInventory(): Promise<boolean> {
       return false;
     }
   })());
+}
+
+export function acceptInventory(value: unknown) {
+  if (operation || busy) return;
+  const next = readInventory(value);
+  if (next.revision >= current.revision) publish({ ...next, state: 'ready', error: null, pending: false, loaded: true });
 }
 
 export function dismissInventoryError() {

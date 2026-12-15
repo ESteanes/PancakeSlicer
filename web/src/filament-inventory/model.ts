@@ -32,6 +32,10 @@ export function dimensionError(filament: Dimensions): string | null {
   if (filament.densityGramsCm3 !== undefined && (!Number.isFinite(filament.densityGramsCm3) || filament.densityGramsCm3 <= 0 || filament.densityGramsCm3 > 30)) return 'Density must be greater than zero and no more than 30 g/cm³.';
   return null;
 }
+export function gramsPerMetre(filament: Dimensions | undefined): number | null {
+  if (!filament || dimensionError(filament) || filament.diameterMm === undefined || filament.densityGramsCm3 === undefined) return null;
+  return Math.PI * (filament.diameterMm / 2) ** 2 * filament.densityGramsCm3;
+}
 
 export function spoolError(spool: Spool): string | null {
   if (!validId(spool.id)) return 'Invalid spool ID.';
