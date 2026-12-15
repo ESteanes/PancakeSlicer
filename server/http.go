@@ -86,6 +86,7 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	workspace.register(mux)
 	s.workspace = workspace
 	s.spoolUsageRoutes(mux)
+	s.spoolAssignmentRoutes(mux)
 	s.versionRoutes(mux)
 	s.blobs = &blobStore{root: filepath.Join(c.DataDir, "blobs"), limit: blobCacheBytes}
 	s.blobs.register(mux, c.MaxUploadSize)

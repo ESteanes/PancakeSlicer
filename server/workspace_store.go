@@ -977,6 +977,10 @@ func (st *workspaceStore) putValue(w http.ResponseWriter, r *http.Request, kind 
 			return
 		}
 		if kind == "filament-inventory" {
+			if err := keepLoadedSpools(d, in.Document); err != nil {
+				workspaceFailure(w, 409, "spool_is_loaded", err.Error(), "unload_spool", v.Revision)
+				return
+			}
 			if err := unchangedSpoolBalances(v.Document, in.Document); err != nil {
 				workspaceFailure(w, 409, "spool_balance_changed", err.Error(), "record_spool_usage", v.Revision)
 				return

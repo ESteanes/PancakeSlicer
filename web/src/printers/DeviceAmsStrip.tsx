@@ -11,6 +11,7 @@ import type { Tray } from './connections';
 import { pickSlotFilament, reportedUnits, setupOf } from './device-slots';
 import { NozzleBar } from './DeviceSlots';
 import { feedOf } from './feeds';
+import { LoadedSpoolPicker } from '../filament-inventory/LoadedSpoolPicker';
 import { materialNote, mismatch, slotOf, trayLibraryFilament, useFilamentType, usePrinterSlots, type SlotReport } from './slots';
 
 interface Choice { key: string; name: string; type: string }
@@ -83,6 +84,7 @@ export function AmsCard({ printer, model, trays, busy, act }: { printer: string;
   const chosenOf = (t: Tray) => stored?.slots.find((x) => x.tray === slotOf(t))?.filament ?? '';
   const reportOf = (t: Tray) => reports.slots?.slots.find((x) => x.slot === slotOf(t));
   const colourOf = (t: Tray) => { const i = slotAt(t), c = i == null ? (t.type ? hexOf(t.color) : undefined) : colours[i]; return c === EMPTY_SLOT_COLOUR ? undefined : c; };
+  const currentSlot = current ? slotAt(current.tray) : undefined, inventorySlot = currentSlot == null ? undefined : stored?.slots[currentSlot]?.id;
   const choose = (t: Tray) => (filament: string) => { setChoosing(true); void act(() => pickSlotFilament(printer, slotOf(t), filament, reportedUnits(trays, stored?.nozzles.length ?? 1), !!reportOf(t)?.spool)).finally(() => setChoosing(false)); };
   return <section className="device-card device-ams"><div className="device-slots-head"><h2>AMS & filament</h2><NozzleBar printer={printer}/></div>
     <Strip sizes={groups.map((g) => g.trays.length)}>{groups.map((g) => <div key={g.key} className="device-strip-group" role="group" aria-label={g.label} data-n={g.trays.length} style={{ '--n': Math.min(4, g.trays.length) } as CSSProperties}>
@@ -90,6 +92,7 @@ export function AmsCard({ printer, model, trays, busy, act }: { printer: string;
       {g.trays.map((tray) => <Tile key={tray.id} printer={printer} tray={tray} where={g.where(tray)} slot={slotAt(tray)} colour={colourOf(tray)} chosen={chosenOf(tray)} name={choices.find((c) => c.key === chosenOf(tray))?.name}
         selected={tray.id === current?.tray.id} select={() => pick(tray.id)} />)}</div>)}</Strip>
     {current && <SlotBar key={current.tray.id} printer={printer} tray={current.tray} where={current.where} slot={slotAt(current.tray)} report={reportOf(current.tray)} chosen={chosenOf(current.tray)} choices={choices} busy={busy || choosing} choose={choose(current.tray)} />}
+    {inventorySlot && <div className="device-bar-spool"><LoadedSpoolPicker printer={printer} slotId={inventorySlot}/></div>}
   </section>;
 }
 

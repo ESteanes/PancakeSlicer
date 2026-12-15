@@ -51,3 +51,6 @@
 @media (max-width: 380px) {
   :where(.orca-parity) .inventory-form-pair { grid-template-columns: minmax(0, 1fr); }
 }
+
+:where(.orca-parity) .inventory-loaded-spool { display: grid; gap: 6px; min-width: 0; grid-column: 2 / -1; }
+:where(.orca-parity) .inventory-loaded-spool .combo { width: 100%; min-width: 0; }
