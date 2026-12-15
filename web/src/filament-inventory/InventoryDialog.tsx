@@ -6,11 +6,12 @@ import { projectId } from '../persist/identity';
 import { useStore } from '../state/store';
 import { dismissInventoryError, loadInventory, retryInventorySave, saveInventory, useInventory, type SaveResult } from './store';
 import { grams, materialKey, spoolColour, spoolDescription, spoolError, stockStatus, type FilamentProperties, type Spool } from './model';
+import UsageDialog from './UsageDialog';
 import './inventory.css';
 
 const MATERIALS = ['PLA', 'PLA+', 'PETG', 'ABS', 'ASA', 'TPU', 'PA', 'PC', 'PVA', 'HIPS'];
 const STATUS = { available: 'In stock', low: 'Low stock', empty: 'Empty' };
-type Selection = { kind: 'edit' | 'delete'; spool: Spool } | { kind: 'add' };
+type Selection = { kind: 'edit' | 'delete'; spool: Spool } | { kind: 'usage' | 'correction'; spool: Spool; revision: number } | { kind: 'add' };
 
 function Recovery({ settled }: { settled?(result: SaveResult): void }) {
   const inventory = useInventory(), busy = inventory.state === 'saving' || inventory.state === 'loading';
@@ -58,9 +59,9 @@ function SpoolEditor({ spool, close }: { spool?: Spool; close(): void }) {
             if (!spool && remaining === capacity) setRemaining(e.target.value);
             setCapacity(e.target.value);
           }} /></label>
-          <label className="inventory-field"><span>Remaining filament (g)</span><input className="text" type="number" required min="0" max={Number(capacity) || 1000000} step="any" value={remaining} onChange={(e) => setRemaining(e.target.value)} /></label>
+          <label className="inventory-field"><span>Remaining filament (g)</span><input className="text" type="number" required disabled={!!spool} min="0" max={Number(capacity) || 1000000} step="any" value={remaining} onChange={(e) => setRemaining(e.target.value)} /></label>
         </div>
-        <p className="inventory-hint">Enter filament weight only, excluding the empty spool.</p>
+        <p className="inventory-hint">Enter filament weight only, excluding the empty spool. Use Correct remaining to adjust an existing spool’s balance.</p>
         <label className="inventory-field"><span>Storage location (optional)</span><input className="text" maxLength={200} value={draft.location} onChange={(e) => setDraft({ ...draft, location: e.target.value })} /></label>
         <label><input type="checkbox" checked={attached} onChange={(e) => setAttached(e.target.checked)} /> Attach filament properties</label>
         {attached && <>
@@ -109,7 +110,7 @@ export default function InventoryDialog({ close }: { close(): void }) {
   const shown = spools.filter((spool) => (!search || [spool.name, spoolDescription(spool), spool.filament?.colour ?? '', spool.location].some((value) => value.toLowerCase().includes(search)))
     && (!material || spool.filament?.material === material) && (stock === 'all' || stock === 'available' && spool.remainingGrams > 0 || stock === stockStatus(spool)))
     .sort((a, b) => Number(a.remainingGrams === 0) - Number(b.remainingGrams === 0) || a.name.localeCompare(b.name));
-  const choose = (kind: 'edit' | 'delete', spool: Spool) => setSelection({ kind, spool });
+  const choose = (kind: 'edit' | 'delete' | 'usage' | 'correction' | 'usage' | 'correction', spool: Spool) => setSelection(kind === 'usage' || kind === 'correction' ? { kind, spool, revision: inventory.revision } : { kind, spool });
   const dismiss = () => { if (!busy) close(); };
   return <><Modal size="xl" className="inventory-dialog" label="Spool inventory" onClose={dismiss}><ModalTitle title="Spool inventory" onClose={dismiss} /><ModalBody>
     <p>Manage physical spools and attach their filament properties when known.</p><Recovery />
@@ -126,7 +127,7 @@ export default function InventoryDialog({ close }: { close(): void }) {
         <span className="inventory-reel" style={{ borderColor: spoolColour(spool) }} aria-hidden="true" />
         <div className="inventory-spool-details"><h3>{spool.name}</h3><p>{spoolDescription(spool)}</p>{spool.location && <p className="inventory-location">{spool.location}</p>}</div>
         <div className="inventory-weight"><div><strong>{grams(spool.remainingGrams)}</strong><span>{STATUS[stockStatus(spool)]}</span></div><progress value={spool.remainingGrams} max={spool.capacityGrams} aria-label={`${spool.name} remaining filament`} /><span>of {grams(spool.capacityGrams)}</span></div>
-        <div className="inventory-spool-actions"><button type="button" className="btn-ghost" disabled={!ready} onClick={() => choose('edit', spool)}>Edit</button><button type="button" className="btn-ghost" disabled={!ready} onClick={() => choose('delete', spool)}>Delete</button></div>
+        <div className="inventory-spool-actions"><button type="button" className="btn" disabled={!ready || spool.remainingGrams === 0} onClick={() => choose('usage', spool)}>Record usage</button><button type="button" className="btn" disabled={!ready} onClick={() => choose('correction', spool)}>Correct remaining</button><button type="button" className="btn-ghost" disabled={!ready} onClick={() => choose('edit', spool)}>Edit</button><button type="button" className="btn-ghost" disabled={!ready} onClick={() => choose('delete', spool)}>Delete</button></div>
       </li>)}</ul>
       {!spools.length && <div className="inventory-empty"><h3>No spools yet</h3><p>Add a spool to start tracking your stock.</p></div>}
       {!!spools.length && !shown.length && <p className="inventory-empty">No spools match these filters.</p>}
@@ -138,6 +139,7 @@ export default function InventoryDialog({ close }: { close(): void }) {
   </ModalFooter></Modal>
     {selection?.kind === 'add' && <SpoolEditor close={() => setSelection(null)} />}
     {selection?.kind === 'edit' && <SpoolEditor spool={selection.spool} close={() => setSelection(null)} />}
+    {(selection?.kind === 'usage' || selection?.kind === 'correction') && <UsageDialog spool={selection.spool} revision={selection.revision} mode={selection.kind} close={() => setSelection(null)} />}
     {selection?.kind === 'delete' && <DeleteDialog spool={selection.spool} close={() => setSelection(null)} />}
   </>;
 }

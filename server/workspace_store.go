@@ -976,6 +976,12 @@ func (st *workspaceStore) putValue(w http.ResponseWriter, r *http.Request, kind 
 			writeJSON(w, 409, failure)
 			return
 		}
+		if kind == "filament-inventory" {
+			if err := unchangedSpoolBalances(v.Document, in.Document); err != nil {
+				workspaceFailure(w, 409, "spool_balance_changed", err.Error(), "record_spool_usage", v.Revision)
+				return
+			}
+		}
 		v = workspaceValue{v.Revision + 1, in.Document}
 		d.Values[kind] = v
 		if st.commit(w, d, in.OperationID, digest, map[string]any{"revision": v.Revision, "operationId": in.OperationID}) && kind == "session" {

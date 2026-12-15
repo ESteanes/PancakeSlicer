@@ -2,10 +2,11 @@ import { LIBRARY_SCHEMA, type LibraryRecords } from '../profiles/records';
 import type { DemoCatalog } from './resolver';
 import { NO_ENGINE, SAMPLE_JOB } from './config';
 import { GITHUB_URL } from '../build-info';
-import { spoolError, type Spool } from '../filament-inventory/model';
+import { migrateSpool, spoolError, validId, type Spool } from '../filament-inventory/model';
 type Row = Record<string, any>;
 interface Seed { library: LibraryRecords; preferences: Row; session: Row; printCatalog: Row[]; projects: Row[] }
 interface DemoState { library: LibraryRecords; preferences: Row; session: Row; projects: Record<string, Row>; drafts: Record<string, Row>;
+  spoolUsage?: Record<string, Row>;
   inventory?: Row; inventoryOperations?: Record<string, { input: string; response: Row }>;
   assets: Record<string, string>; versions: Record<string, Row[]>; folders: Row[]; folderRevision: number }
 type Resolve = (library: LibraryRecords, body: unknown, options: unknown, catalog: DemoCatalog) => Promise<unknown>;
@@ -175,6 +176,26 @@ async function handle(request: Request): Promise<Response> {
     const input = await body(request); s[path] = { revision: input.expectedRevision + 1, document: input.document }; save(s);
     return json({ revision: s[path].revision, operationId: input.operationId });
   }
+  if (path === 'filament-inventory/usage') {
+    const records = s.spoolUsage ?? {};
+    if (method === 'GET') return json(Object.values(records).filter(row => !url.searchParams.get('spoolId') || row.changes.some((change: Row) => change.spoolId === url.searchParams.get('spoolId'))).sort((a, b) => b.at - a.at));
+    if (method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
+    const input = await body(request);
+    if (!validId(input.operationId) || !validId(input.spoolId) || !['usage', 'correction'].includes(input.kind) || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0 || !Number.isFinite(input.grams) || input.grams < 0 || input.kind === 'usage' && input.grams === 0 || input.grams > 1000000 || typeof input.note !== 'string' || input.note.length > 500) return json({ error: 'Invalid spool adjustment.', code: 'invalid_spool_usage' }, 400);
+    const digest = JSON.stringify([input.spoolId, input.kind, input.grams, input.note]), prior = records[input.operationId];
+    const inventory = s.inventory ?? { revision: 0, document: { spools: [] } };
+    if (prior) return prior.digest === digest ? json({ usage: prior, ...inventory }) : json({ error: 'This usage ID was used for different details.', code: 'spool_usage_conflict' }, 409);
+    if (inventory.revision !== input.expectedRevision) return json({ error: 'Inventory changed. Reload before adjusting stock.', code: 'revision_conflict' }, 409);
+    const spools: Spool[] = inventory.document.spools.map(migrateSpool), spool = spools.find(row => row.id === input.spoolId);
+    if (!spool) return json({ error: 'The selected spool no longer exists.', code: 'inventory_spool_missing' }, 409);
+    const before = spool.remainingGrams, after = Math.round((input.kind === 'correction' ? input.grams : before - input.grams) * 1000000) / 1000000;
+    if (after < 0 || after > spool.capacityGrams) return json({ error: 'The amount exceeds the spool balance or capacity.', code: 'insufficient_filament' }, 409);
+    spool.remainingGrams = after;
+    const usage = { id: input.operationId, kind: input.kind, note: input.note, at: Date.now(), digest, changes: [{ spoolId: spool.id, name: spool.name, beforeGrams: before, afterGrams: after }] };
+    s.spoolUsage = { ...records, [input.operationId]: usage };
+    s.inventory = { revision: inventory.revision + 1, document: { spools } }; save(s);
+    return json({ usage, ...s.inventory });
+  }
   if (path === 'filament-inventory') {
     const inventory = s.inventory ?? { revision: 0, document: { spools: [] } };
     if (method === 'GET') return json(inventory);
@@ -185,6 +206,7 @@ async function handle(request: Request): Promise<Response> {
     const receipt = s.inventoryOperations?.[input.operationId], encoded = JSON.stringify({ operationId: input.operationId, expectedRevision: input.expectedRevision, document });
     if (receipt) return receipt.input === encoded ? json(receipt.response) : json({ error: 'Heads up — this operationId was already used for different data.', code: 'operation_conflict', recovery: 'reload_and_reapply' }, 409);
     if (input.expectedRevision !== inventory.revision) return json({ error: 'Heads up — someone else changed saved filament-inventory. Reload before applying your changes!', code: 'revision_conflict', recovery: 'reload_and_reapply', ...inventory }, 409);
+    if ((inventory.document.spools as Spool[]).some(old => document.spools.some(spool => spool.id === old.id && spool.remainingGrams !== old.remainingGrams))) return json({ error: 'Use Record usage or Correct remaining to change a balance.', code: 'spool_balance_changed' }, 409);
     const response = { revision: inventory.revision + 1, operationId: input.operationId };
     s.inventory = { revision: response.revision, document };
     s.inventoryOperations ??= {};
