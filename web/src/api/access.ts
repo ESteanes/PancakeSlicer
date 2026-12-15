@@ -69,7 +69,7 @@ export function serviceAnswered() {
 
 const showNotice = (value: AccessNotice | null) => accessNotice(value);
 
-export type NoticeOwner = 'project' | 'preferences' | 'session';
+export type NoticeOwner = 'project' | 'preferences' | 'session' | 'inventory';
 let discarding = false;
 export const discardPendingWrites = (on = true) => { discarding = on; };
 export const writesDiscarded = () => discarding;

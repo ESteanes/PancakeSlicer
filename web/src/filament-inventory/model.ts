@@ -18,7 +18,6 @@ export interface Spool {
 }
 
 export const grams = (weight: number) => `${weight.toLocaleString(undefined, { maximumFractionDigits: 1 })} g`;
-export const metres = (length: number) => `${length.toLocaleString(undefined, { maximumFractionDigits: 2 })} m`;
 export const materialKey = (value: string) => value.trim().toUpperCase();
 export const stockStatus = (spool: Spool) => spool.remainingGrams === 0 ? 'empty' : spool.remainingGrams <= spool.capacityGrams * 0.1 ? 'low' : 'available';
 export const spoolColour = (spool: Spool) => spool.filament?.colour ?? '#808080';
@@ -27,26 +26,11 @@ export const validId = (value: unknown): value is string => typeof value === 'st
 
 export const validReferenceId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(value) && value !== '.' && value !== '..';
 
-export function migrateSpool(value: unknown): Spool {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid spool.');
-  const data = value as Spool & Partial<FilamentProperties>;
-  const { id, name, capacityGrams, remainingGrams, location } = data;
-  const filament = data.filament ?? (data.material !== undefined ? {
-    brand: data.brand!, material: data.material, colour: data.colour!, colourName: data.colourName!,
-    diameterMm: data.diameterMm, densityGramsCm3: data.densityGramsCm3,
-  } : undefined);
-  return { id, name, capacityGrams, remainingGrams, location, ...(filament != null ? { filament } : {}) };
-}
-
 type Dimensions = Pick<FilamentProperties, 'diameterMm' | 'densityGramsCm3'>;
 export function dimensionError(filament: Dimensions): string | null {
   if (filament.diameterMm !== undefined && (!Number.isFinite(filament.diameterMm) || filament.diameterMm <= 0 || filament.diameterMm > 10)) return 'Diameter must be greater than zero and no more than 10 mm.';
   if (filament.densityGramsCm3 !== undefined && (!Number.isFinite(filament.densityGramsCm3) || filament.densityGramsCm3 <= 0 || filament.densityGramsCm3 > 30)) return 'Density must be greater than zero and no more than 30 g/cm³.';
   return null;
-}
-export function gramsPerMetre(filament: Dimensions | undefined): number | null {
-  if (!filament || dimensionError(filament) || filament.diameterMm === undefined || filament.densityGramsCm3 === undefined) return null;
-  return Math.PI * (filament.diameterMm / 2) ** 2 * filament.densityGramsCm3;
 }
 
 export function spoolError(spool: Spool): string | null {

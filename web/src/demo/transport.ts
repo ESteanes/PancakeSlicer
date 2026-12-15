@@ -104,6 +104,32 @@ function printerEntry(p: Row, captured: Record<string, string>) {
     nozzles: defaults.map(v => String(v.nozzle)).sort((a, b) => Number(a) - Number(b)) };
 }
 const from64 = (value: string) => new Response(Uint8Array.from(atob(value), c => c.charCodeAt(0)));
+function inventorySpool(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const { id, name, capacityGrams, remainingGrams, location, filament } = value as Row;
+  const spool: Row = { id, name, capacityGrams, remainingGrams, location };
+  if (filament == null) return spool;
+  if (typeof filament !== 'object' || Array.isArray(filament)) return { ...spool, filament };
+  const { brand, material, colour, colourName, profileId, diameterMm, densityGramsCm3 } = filament as Row;
+  return { ...spool, filament: { brand, material, colour, colourName, ...(profileId !== '' && profileId != null ? { profileId } : {}),
+    ...(diameterMm != null ? { diameterMm } : {}), ...(densityGramsCm3 != null ? { densityGramsCm3 } : {}) } };
+}
+function inventoryDocument(value: unknown): { spools: Spool[] } | string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Inventory must be a JSON object with a spools list.';
+  const raw = (value as Row).spools;
+  if (raw == null) return 'Inventory must contain a spools list.';
+  if (!Array.isArray(raw)) return 'Inventory field spools must be a list.';
+  if (raw.length > 10000) return 'Inventory can hold up to 10,000 spools.';
+  const spools = raw.map(inventorySpool), ids = new Set<string>();
+  for (const spool of spools) {
+    if (!spool || typeof spool !== 'object' || Array.isArray(spool)) return 'Each spool must be an object.';
+    const invalid = spoolError(spool as Spool);
+    if (invalid) return invalid;
+    if (ids.has((spool as Spool).id)) return 'Each spool must have a unique, valid ID and a name of up to 100 characters.';
+    ids.add((spool as Spool).id);
+  }
+  return { spools: spools as Spool[] };
+}
 async function handle(request: Request): Promise<Response> {
   const url = new URL(request.url), path = decodeURIComponent(url.pathname).slice(5), method = request.method, data = await seed();
   if (path === 'healthz') return json((await engine()).health);
@@ -153,14 +179,14 @@ async function handle(request: Request): Promise<Response> {
     const inventory = s.inventory ?? { revision: 0, document: { spools: [] } };
     if (method === 'GET') return json(inventory);
     if (method !== 'PUT') return json({ error: 'Method not allowed.' }, 405);
-    const input = await body(request), spools = input.document?.spools as Spool[] | undefined;
-    if (!input.operationId || typeof input.operationId !== 'string' || input.operationId.length > 200) return json({ error: 'A stable operationId is required.' }, 400);
-    if (!Array.isArray(spools) || spools.length > 10000 || spools.some(spool => !spool || spoolError(spool)) || new Set(spools.map(spool => spool.id)).size !== spools.length) return json({ error: 'Invalid filament inventory.' }, 400);
-    const receipt = s.inventoryOperations?.[input.operationId], encoded = JSON.stringify(input);
-    if (receipt) return receipt.input === encoded ? json(receipt.response) : json({ error: 'This operationId was used for different data.', code: 'operation_conflict' }, 409);
-    if (input.expectedRevision !== inventory.revision) return json({ error: 'Inventory changed in another window.', code: 'revision_conflict', ...inventory }, 409);
+    const input = await body(request), document = inventoryDocument(input.document);
+    if (typeof document === 'string') return json({ error: document, code: 'invalid_inventory', recovery: 'correct_inventory' }, 400);
+    if (!input.operationId || typeof input.operationId !== 'string' || input.operationId.length > 200) return json({ error: 'We need a stable operationId to retry safely.', code: 'operation_required', recovery: 'retry_same_operation' }, 400);
+    const receipt = s.inventoryOperations?.[input.operationId], encoded = JSON.stringify({ operationId: input.operationId, expectedRevision: input.expectedRevision, document });
+    if (receipt) return receipt.input === encoded ? json(receipt.response) : json({ error: 'Heads up — this operationId was already used for different data.', code: 'operation_conflict', recovery: 'reload_and_reapply' }, 409);
+    if (input.expectedRevision !== inventory.revision) return json({ error: 'Heads up — someone else changed saved filament-inventory. Reload before applying your changes!', code: 'revision_conflict', recovery: 'reload_and_reapply', ...inventory }, 409);
     const response = { revision: inventory.revision + 1, operationId: input.operationId };
-    s.inventory = { revision: response.revision, document: input.document };
+    s.inventory = { revision: response.revision, document };
     s.inventoryOperations ??= {};
     s.inventoryOperations[input.operationId] = { input: encoded, response };
     const ids = Object.keys(s.inventoryOperations);

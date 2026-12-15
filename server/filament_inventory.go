@@ -3,9 +3,12 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"reflect"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 )
 
@@ -28,25 +31,20 @@ type filamentSpool struct {
 	Filament       *spoolFilament `json:"filament,omitempty"`
 }
 
-func (spool *filamentSpool) UnmarshalJSON(raw []byte) error {
-	type plain filamentSpool
-	var data struct {
-		plain
-		Brand           string   `json:"brand"`
-		Material        string   `json:"material"`
-		Colour          string   `json:"colour"`
-		ColourName      string   `json:"colourName"`
-		DiameterMM      *float64 `json:"diameterMm"`
-		DensityGramsCM3 *float64 `json:"densityGramsCm3"`
+func inventoryType(t reflect.Type) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
 	}
-	if err := json.Unmarshal(raw, &data); err != nil {
-		return err
+	switch t.Kind() {
+	case reflect.String:
+		return "a string"
+	case reflect.Float64:
+		return "a number"
+	case reflect.Slice:
+		return "a list"
+	default:
+		return "an object"
 	}
-	*spool = filamentSpool(data.plain)
-	if spool.Filament == nil && data.Material != "" {
-		spool.Filament = &spoolFilament{Brand: data.Brand, Material: data.Material, Colour: data.Colour, ColourName: data.ColourName, DiameterMM: data.DiameterMM, DensityGramsCM3: data.DensityGramsCM3}
-	}
-	return nil
 }
 
 var inventoryColour = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
@@ -59,14 +57,28 @@ func spoolReferenceID(id string) bool {
 	return id != "" && len(id) <= 200 && strings.Trim(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-:") == "" && id != "." && id != ".."
 }
 
+func inventorySpace(r rune) bool {
+	return r == '\uFEFF' || r != '\u0085' && unicode.IsSpace(r)
+}
+
 func inventoryText(value string, required bool, limit int) bool {
-	return (!required || strings.TrimSpace(value) != "") && len(utf16.Encode([]rune(value))) <= limit
+	return (!required || strings.TrimFunc(value, inventorySpace) != "") && len(utf16.Encode([]rune(value))) <= limit
 }
 
 func filamentInventoryDocument(raw json.RawMessage) (json.RawMessage, error) {
 	var doc filamentInventory
-	if json.Unmarshal(raw, &doc) != nil || doc.Spools == nil || len(doc.Spools) > 10000 {
-		return nil, errors.New("Inventory must contain a list of up to 10,000 spools.")
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		var typed *json.UnmarshalTypeError
+		if errors.As(err, &typed) && typed.Field != "" {
+			return nil, fmt.Errorf("Inventory field %s must be %s.", typed.Field, inventoryType(typed.Type))
+		}
+		return nil, errors.New("Inventory must be a JSON object with a spools list.")
+	}
+	if doc.Spools == nil {
+		return nil, errors.New("Inventory must contain a spools list.")
+	}
+	if len(doc.Spools) > 10000 {
+		return nil, errors.New("Inventory can hold up to 10,000 spools.")
 	}
 	ids := make(map[string]bool, len(doc.Spools))
 	for _, spool := range doc.Spools {

@@ -1,29 +1,31 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { Modal, ModalBody, ModalFooter, ModalTitle } from '../components/Modal';
 import { Dropdown } from '../components/Dropdown';
 import { FILAMENT_PALETTE } from '../components/filament-palette';
 import { projectId } from '../persist/identity';
 import { useStore } from '../state/store';
-import { loadInventory, retryInventorySave, saveInventory, useInventory } from './store';
+import { dismissInventoryError, loadInventory, retryInventorySave, saveInventory, useInventory, type SaveResult } from './store';
 import { grams, materialKey, spoolColour, spoolDescription, spoolError, stockStatus, type FilamentProperties, type Spool } from './model';
 import './inventory.css';
 
 const MATERIALS = ['PLA', 'PLA+', 'PETG', 'ABS', 'ASA', 'TPU', 'PA', 'PC', 'PVA', 'HIPS'];
 const STATUS = { available: 'In stock', low: 'Low stock', empty: 'Empty' };
-type Selection = { kind: 'edit' | 'delete'; spool: Spool; revision: number } | { kind: 'add'; revision: number };
+type Selection = { kind: 'edit' | 'delete'; spool: Spool } | { kind: 'add' };
 
-export function Recovery({ recovered }: { recovered?(): void }) {
-  const inventory = useInventory();
+function Recovery({ settled }: { settled?(result: SaveResult): void }) {
+  const inventory = useInventory(), busy = inventory.state === 'saving' || inventory.state === 'loading';
   if (!inventory.error) return null;
   return <div className="inventory-error" role="alert"><p>{inventory.error}</p><div className="inventory-actions">
-    {inventory.pending && inventory.state === 'failed' && <button type="button" className="btn" onClick={() => void retryInventorySave().then((saved) => { if (saved) recovered?.(); })}>Retry save</button>}
-    <button type="button" className="btn" onClick={() => void loadInventory().then((loaded) => { if (loaded) recovered?.(); })}>Reload saved inventory</button>
+    {inventory.pending && inventory.state === 'failed' && <button type="button" className="btn" disabled={busy} onClick={() => void retryInventorySave().then((result) => settled?.(result))}>Retry save</button>}
+    <button type="button" className="btn" disabled={busy} onClick={() => void loadInventory()}>{inventory.pending ? 'Discard change and reload' : 'Reload saved inventory'}</button>
   </div></div>;
 }
 
-function SpoolEditor({ spool, revision, close }: { spool?: Spool; revision: number; close(): void }) {
+function SpoolEditor({ spool, close }: { spool?: Spool; close(): void }) {
   const inventory = useInventory(), listId = useId();
-  const profiles = useStore((s) => s.records.filaments.filter((f) => !f.archived));
+  const filaments = useStore((s) => s.records.filaments);
+  const profiles = useMemo(() => filaments.filter((f) => !f.archived), [filaments]);
+  const [before, setBefore] = useState(spool);
   const [draft, setDraft] = useState<Spool>(() => spool ?? { id: projectId(), name: '', capacityGrams: 1000, remainingGrams: 1000, location: '' });
   const [filament, setFilament] = useState<FilamentProperties>(() => spool?.filament ?? { brand: '', material: 'PLA', colour: '#FFFFFF', colourName: 'White' });
   const [attached, setAttached] = useState(!!spool?.filament);
@@ -31,7 +33,9 @@ function SpoolEditor({ spool, revision, close }: { spool?: Spool; revision: numb
   const [diameter, setDiameter] = useState(String(filament.diameterMm ?? '')), [density, setDensity] = useState(String(filament.densityGramsCm3 ?? ''));
   const [error, setError] = useState<string | null>(null);
   const busy = inventory.state === 'saving' || inventory.state === 'loading', locked = inventory.state !== 'ready';
-  const dismiss = () => { if (!busy) close(); };
+  const leave = () => { dismissInventoryError(); close(); };
+  const dismiss = () => { if (!busy) leave(); };
+  const settled = (result: SaveResult) => { if (result.saved) close(); else if (result.latest) setBefore(result.latest); };
   const property = (key: 'brand' | 'material' | 'colourName', label: string, required = false) => <label className="inventory-field"><span>{label}</span>
     <input className="text" value={filament[key]} required={required} maxLength={100} list={key === 'material' ? listId : undefined} onChange={(e) => setFilament({ ...filament, [key]: e.target.value })} /></label>;
   const submit = async () => {
@@ -42,8 +46,7 @@ function SpoolEditor({ spool, revision, close }: { spool?: Spool; revision: numb
     const invalid = !capacity.trim() || !remaining.trim() ? 'Enter capacity and remaining weight in grams.' : spoolError(next);
     if (invalid) { setError(invalid); return; }
     setError(null);
-    const spools = spool ? inventory.document.spools.map((item) => item.id === spool.id ? next : item) : [...inventory.document.spools, next];
-    if (await saveInventory(spools, revision)) close();
+    settled(await saveInventory(before ? { kind: 'edit', before, spool: next } : { kind: 'add', spool: next }));
   };
   const title = spool ? 'Edit spool' : 'Add spool';
   return <Modal size="m" label={title} onClose={dismiss}><ModalTitle title={title} onClose={dismiss} />
@@ -51,7 +54,7 @@ function SpoolEditor({ spool, revision, close }: { spool?: Spool; revision: numb
       <fieldset className="inventory-fields" disabled={locked}>
         <label className="inventory-field"><span>Spool name</span><input className="text" required maxLength={100} data-autofocus value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
         <div className="inventory-form-pair">
-          <label className="inventory-field"><span>Filament capacity (g)</span><input className="text" type="number" required min="0.1" max="1000000" step="any" value={capacity} onChange={(e) => {
+          <label className="inventory-field"><span>Filament capacity (g)</span><input className="text" type="number" required min="0" max="1000000" step="any" value={capacity} onChange={(e) => {
             if (!spool && remaining === capacity) setRemaining(e.target.value);
             setCapacity(e.target.value);
           }} /></label>
@@ -79,17 +82,18 @@ function SpoolEditor({ spool, revision, close }: { spool?: Spool; revision: numb
           </div>
         </>}
       </fieldset>
-      {error && <p className="modal-error" role="alert">{error}</p>}<Recovery recovered={close} />
-    </ModalBody><ModalFooter><button type="button" className="btn" disabled={busy} onClick={close}>Cancel</button><button type="submit" className="btn-primary" disabled={locked}>{inventory.state === 'saving' ? 'Saving…' : spool ? 'Save changes' : 'Add spool'}</button></ModalFooter></form>
+      {error && <p className="modal-error" role="alert">{error}</p>}<Recovery settled={settled} />
+    </ModalBody><ModalFooter><button type="button" className="btn" disabled={busy} onClick={leave}>Cancel</button><button type="submit" className="btn-primary" disabled={locked}>{inventory.state === 'saving' ? 'Saving…' : spool ? 'Save changes' : 'Add spool'}</button></ModalFooter></form>
   </Modal>;
 }
 
-function DeleteDialog({ spool, revision, close }: { spool: Spool; revision: number; close(): void }) {
+function DeleteDialog({ spool, close }: { spool: Spool; close(): void }) {
   const inventory = useInventory(), busy = inventory.state === 'saving' || inventory.state === 'loading';
-  const dismiss = () => { if (!busy) close(); };
+  const leave = () => { dismissInventoryError(); close(); };
+  const dismiss = () => { if (!busy) leave(); };
   return <Modal size="s" label="Delete spool" onClose={dismiss} alert><ModalTitle title="Delete spool?" onClose={dismiss} />
-    <ModalBody><p>Remove <strong>{spool.name}</strong> ({grams(spool.remainingGrams)} remaining) from your inventory?</p><Recovery recovered={close} /></ModalBody>
-    <ModalFooter><button type="button" className="btn" disabled={busy} onClick={close}>Cancel</button><button type="button" className="btn-danger" disabled={inventory.state !== 'ready'} onClick={() => void saveInventory(inventory.document.spools.filter((item) => item.id !== spool.id), revision).then((saved) => { if (saved) close(); })}>Delete spool</button></ModalFooter>
+    <ModalBody><p>Remove <strong>{spool.name}</strong> ({grams(spool.remainingGrams)} remaining) from your inventory?</p><Recovery settled={(result) => { if (result.saved) close(); }} /></ModalBody>
+    <ModalFooter><button type="button" className="btn" disabled={busy} onClick={leave}>Cancel</button><button type="button" className="btn-danger" disabled={inventory.state !== 'ready'} onClick={() => void saveInventory({ kind: 'delete', spool }).then((result) => { if (result.saved) close(); })}>Delete spool</button></ModalFooter>
   </Modal>;
 }
 
@@ -105,7 +109,7 @@ export default function InventoryDialog({ close }: { close(): void }) {
   const shown = spools.filter((spool) => (!search || [spool.name, spoolDescription(spool), spool.filament?.colour ?? '', spool.location].some((value) => value.toLowerCase().includes(search)))
     && (!material || spool.filament?.material === material) && (stock === 'all' || stock === 'available' && spool.remainingGrams > 0 || stock === stockStatus(spool)))
     .sort((a, b) => Number(a.remainingGrams === 0) - Number(b.remainingGrams === 0) || a.name.localeCompare(b.name));
-  const choose = (kind: 'edit' | 'delete', spool: Spool) => setSelection({ kind, spool, revision: inventory.revision });
+  const choose = (kind: 'edit' | 'delete', spool: Spool) => setSelection({ kind, spool });
   const dismiss = () => { if (!busy) close(); };
   return <><Modal size="xl" className="inventory-dialog" label="Spool inventory" onClose={dismiss}><ModalTitle title="Spool inventory" onClose={dismiss} /><ModalBody>
     <p>Manage physical spools and attach their filament properties when known.</p><Recovery />
@@ -128,12 +132,12 @@ export default function InventoryDialog({ close }: { close(): void }) {
       {!!spools.length && !shown.length && <p className="inventory-empty">No spools match these filters.</p>}
     </>}
     {inventory.state === 'loading' && <p role="status">Loading inventory…</p>}{inventory.state === 'saving' && <p role="status">Saving inventory…</p>}
-  </ModalBody><ModalFooter lead={inventory.loaded ? `${spools.length} spools` : undefined}>
+  </ModalBody><ModalFooter lead={inventory.loaded ? `${spools.length} ${spools.length === 1 ? 'spool' : 'spools'}` : undefined}>
     <button type="button" className="btn" disabled={!ready} onClick={() => void loadInventory()}>Refresh</button><button type="button" className="btn" disabled={busy} onClick={close}>Close</button>
-    <button type="button" className="btn-primary" disabled={!ready || spools.length >= 10000} onClick={() => setSelection({ kind: 'add', revision: inventory.revision })}>Add spool</button>
+    <button type="button" className="btn-primary" disabled={!ready || spools.length >= 10000} onClick={() => setSelection({ kind: 'add' })}>Add spool</button>
   </ModalFooter></Modal>
-    {selection?.kind === 'add' && <SpoolEditor revision={selection.revision} close={() => setSelection(null)} />}
-    {selection?.kind === 'edit' && <SpoolEditor spool={selection.spool} revision={selection.revision} close={() => setSelection(null)} />}
-    {selection?.kind === 'delete' && <DeleteDialog spool={selection.spool} revision={selection.revision} close={() => setSelection(null)} />}
+    {selection?.kind === 'add' && <SpoolEditor close={() => setSelection(null)} />}
+    {selection?.kind === 'edit' && <SpoolEditor spool={selection.spool} close={() => setSelection(null)} />}
+    {selection?.kind === 'delete' && <DeleteDialog spool={selection.spool} close={() => setSelection(null)} />}
   </>;
 }
