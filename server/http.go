@@ -78,7 +78,6 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 		}
 		s.library.reportLoad()
 	}
-	s.reconcileStoredConnections("startup")
 	desktopReadyNonce := os.Getenv("ORCA_DESKTOP_READY_NONCE")
 	healthProbe := jobs.cfg.NativeHealth
 	mux := http.NewServeMux()
@@ -90,6 +89,11 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	s.spoolUsageRoutes(mux)
 	s.spoolAssignmentRoutes(mux)
 	s.spoolValidationRoutes(mux)
+	s.filamentPrintRoutes(mux)
+	s.spoolWorkflowRoutes(mux)
+	s.sends.accountSpoolPrints = s.accountFinishedSpoolPrints
+	s.reconcileStoredConnections("startup")
+	s.accountFinishedSpoolPrints("")
 	s.versionRoutes(mux)
 	s.blobs = &blobStore{root: filepath.Join(c.DataDir, "blobs"), limit: blobCacheBytes}
 	s.blobs.register(mux, c.MaxUploadSize)

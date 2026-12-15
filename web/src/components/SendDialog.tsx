@@ -1,3 +1,4 @@
+import { TransferUsage } from '../filament-inventory/TransferUsage';
 import { SpoolPreflight, spoolConfirmations, useSpoolPreflight } from '../filament-inventory/preflight';
 import { SEP } from '../separator';
 import { preprintMaterialChecks } from '../multinozzle/material-checks';
@@ -215,6 +216,7 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
           {bar != null && <div className="progress"><div className="progress-fill" style={{ width: `${100 * bar}%` }} /></div>}
           {meter && <span>{meter}</span>}
         </div>}
+        {t && <TransferUsage transfer={t} running={!!running}/>}
       </ModalBody>
       <ModalFooter>
         {busy && t?.state !== 'starting' ? <button type="button" className="btn" disabled={t?.state !== 'uploading'} onClick={() => printerSend.cancel()}>Cancel upload</button> : busy ? <button type="button" className="btn-primary" onClick={close}>Done</button> : failedSend ? <>

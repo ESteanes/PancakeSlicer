@@ -221,7 +221,12 @@ func (h *statusHub) set(from *monitor, st PrinterStatus) {
 	close(h.wake)
 	h.wake = make(chan struct{})
 	h.mu.Unlock()
-	if h.m.history.confirmStarted(st) || h.m.history.recordEnd(st) {
+	confirmed := h.m.history.confirmStarted(st)
+	ended := h.m.history.recordEnd(st)
+	if confirmed || ended {
+		if h.m.accountSpoolPrints != nil {
+			h.m.accountSpoolPrints(st.Printer)
+		}
 		h.bump()
 	}
 }

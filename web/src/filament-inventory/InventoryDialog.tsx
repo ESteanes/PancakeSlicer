@@ -3,9 +3,10 @@ import { Modal, ModalBody, ModalFooter, ModalTitle } from '../components/Modal';
 import { Dropdown } from '../components/Dropdown';
 import { FILAMENT_PALETTE } from '../components/filament-palette';
 import { projectId } from '../persist/identity';
-import { useStore } from '../state/store';
+import { canExport } from '../actions';
+import { setState, useStore } from '../state/store';
 import { dismissInventoryError, loadInventory, retryInventorySave, saveInventory, useInventory, type SaveResult } from './store';
-import { grams, materialKey, spoolColour, spoolDescription, spoolError, stockStatus, type FilamentProperties, type Spool } from './model';
+import { grams, materialKey, spoolColour, spoolDescription, spoolError, stockStatus, sliceFilamentUsage, type FilamentProperties, type Spool } from './model';
 import UsageDialog from './UsageDialog';
 import { liveAssignment, loadSpoolAssignments, spoolAssignmentsSnapshot, useSpoolAssignments } from './assignments';
 import { spoolPlace } from './place';
@@ -104,6 +105,7 @@ function DeleteDialog({ spool, place, close }: { spool: Spool; place?: string; c
 
 export default function InventoryDialog({ close }: { close(): void }) {
   const inventory = useInventory();
+  const recordEnabled = useStore((s) => canExport(s) && !s.job.calib && !!sliceFilamentUsage(s.job.status?.record));
   const [query, setQuery] = useState(''), [material, setMaterial] = useState(''), [stock, setStock] = useState('all');
   const [selection, setSelection] = useState<Selection | null>(null);
   const assignments = useSpoolAssignments(), printers = useStore((s) => s.records.printers);
@@ -119,7 +121,9 @@ export default function InventoryDialog({ close }: { close(): void }) {
   const choose = (kind: 'edit' | 'delete' | 'usage' | 'correction', spool: Spool) => setSelection(kind === 'usage' || kind === 'correction' ? { kind, spool, revision: inventory.revision } : { kind, spool });
   const dismiss = () => { if (!busy) close(); };
   return <><Modal size="xl" className="inventory-dialog" label="Spool inventory" onClose={dismiss}><ModalTitle title="Spool inventory" onClose={dismiss} /><ModalBody>
-    <p>Manage physical spools and attach their filament properties when known.</p><Recovery />
+    <p>Manage physical spools and attach their filament properties when known.</p>
+    <button type="button" className="btn" disabled={!ready || !recordEnabled} onClick={() => setState({ appDialog: 'recordPrint' })}>Record sliced print</button>
+    <p className="inventory-hint">Completed connected prints record usage automatically when the printer confirms completion. Use Record sliced print for exported files, and Record usage for other consumption or waste.</p><Recovery />
     {inventory.loaded && <>
       <dl className="inventory-summary"><div><dt>In-stock spools</dt><dd>{available.length}<small> / {spools.length} total</small></dd></div>
         <div><dt>Filament remaining</dt><dd>{grams(spools.reduce((total, spool) => total + spool.remainingGrams, 0))}</dd></div>

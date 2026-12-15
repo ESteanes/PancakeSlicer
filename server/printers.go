@@ -351,29 +351,30 @@ func (p *PrinterConfig) trust(mode string, fp []byte) error {
 }
 
 type Transfer struct {
-	ID        string           `json:"id"`
-	Job       string           `json:"job"`
-	Printer   string           `json:"printer"`
-	Name      string           `json:"name"`
-	Kind      string           `json:"kind"`
-	Start     bool             `json:"start"`
-	Filename  string           `json:"filename"`
-	State     TransferState    `json:"state"`
-	Sent      int64            `json:"sent"`
-	Total     int64            `json:"total"`
-	Message   string           `json:"message,omitempty"`
-	Error     string           `json:"error,omitempty"`
-	Outcome   string           `json:"outcome,omitempty"`
-	Reason    string           `json:"reason,omitempty"`
-	Recovery  string           `json:"recovery,omitempty"`
-	JobEnd    string           `json:"job_end,omitempty"`
-	JobEndAt  *time.Time       `json:"job_end_at,omitempty"`
-	Running   bool             `json:"running,omitempty"`
-	JobErrors []PrinterMessage `json:"job_errors,omitempty"`
-	Project   string           `json:"project,omitempty"`
-	Version   uint64           `json:"version,omitempty"`
-	Started   time.Time        `json:"started"`
-	Finished  *time.Time       `json:"finished,omitempty"`
+	SpoolTracking bool             `json:"spoolTracking,omitempty"`
+	ID            string           `json:"id"`
+	Job           string           `json:"job"`
+	Printer       string           `json:"printer"`
+	Name          string           `json:"name"`
+	Kind          string           `json:"kind"`
+	Start         bool             `json:"start"`
+	Filename      string           `json:"filename"`
+	State         TransferState    `json:"state"`
+	Sent          int64            `json:"sent"`
+	Total         int64            `json:"total"`
+	Message       string           `json:"message,omitempty"`
+	Error         string           `json:"error,omitempty"`
+	Outcome       string           `json:"outcome,omitempty"`
+	Reason        string           `json:"reason,omitempty"`
+	Recovery      string           `json:"recovery,omitempty"`
+	JobEnd        string           `json:"job_end,omitempty"`
+	JobEndAt      *time.Time       `json:"job_end_at,omitempty"`
+	Running       bool             `json:"running,omitempty"`
+	JobErrors     []PrinterMessage `json:"job_errors,omitempty"`
+	Project       string           `json:"project,omitempty"`
+	Version       uint64           `json:"version,omitempty"`
+	Started       time.Time        `json:"started"`
+	Finished      *time.Time       `json:"finished,omitempty"`
 
 	sent   *atomic.Int64
 	cancel context.CancelCauseFunc
@@ -409,16 +410,17 @@ func (t *Transfer) to(next TransferState) bool {
 func (t *Transfer) active() bool { return t.State == TransferUploading || t.State == TransferStarting }
 
 type SendManager struct {
-	store   *printerStore
-	mu      sync.Mutex
-	conns   []*PrinterConfig
-	busy    map[string]bool
-	live    map[string]*Job
-	cards   map[string]string
-	buckets map[string]tokenBucket
-	cameras *cameraHub
-	hub     *statusHub
-	history *sendHistory
+	accountSpoolPrints func(string)
+	store              *printerStore
+	mu                 sync.Mutex
+	conns              []*PrinterConfig
+	busy               map[string]bool
+	live               map[string]*Job
+	cards              map[string]string
+	buckets            map[string]tokenBucket
+	cameras            *cameraHub
+	hub                *statusHub
+	history            *sendHistory
 }
 
 const sendBurst = 3
@@ -769,6 +771,18 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	t := &Transfer{ID: newSendID(), Job: j.ID, Printer: p.Printer, Name: p.Name, Kind: p.Kind, Start: start, Filename: filename, State: TransferUploading,
 		Total: st.Size(), Started: time.Now().UTC(), sent: &atomic.Int64{}, cancel: cancel}
 	t.Project, t.Version = project, version
+	if acceptedSpools != nil {
+		if err := s.captureSpoolPrintPlan(j, t, acceptedSpools); err != nil {
+			j.mu.Unlock()
+			m.mu.Unlock()
+			stopTimeout()
+			cancel(err)
+			f.Close()
+			workspaceFailure(w, 503, "spool_print_save_failed", "The print’s spool assignments could not be saved. Retry before sending.", "retry_storage", 0)
+			return
+		}
+		t.SpoolTracking = true
+	}
 	j.send = t
 	view := *t
 	j.mu.Unlock()
@@ -906,6 +920,10 @@ func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j 
 	m.history.record(view)
 	if current, ok := m.hub.current(p.Printer); ok {
 		m.history.confirmStarted(current)
+		m.history.recordEnd(current)
+		if m.accountSpoolPrints != nil {
+			m.accountSpoolPrints(p.Printer)
+		}
 	}
 	m.hub.changed()
 	audit(map[string]any{"event": "send_" + string(view.State), "job_id": j.ID, "printer": p.Printer, "kind": p.Kind, "client": client, "start_print": t.Start, "bytes": view.Sent, "on_card": u.onCard, "duration_ms": time.Since(began).Milliseconds(), "error": view.Error})

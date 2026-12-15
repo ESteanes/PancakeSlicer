@@ -8,6 +8,7 @@ export type JobState = 'queued' | 'running' | 'done' | 'failed' | 'canceled';
 
 export interface JobStatus {
   id: string;
+  slice_id?: string;
   state: JobState;
   progress?: number;
   stage?: string;

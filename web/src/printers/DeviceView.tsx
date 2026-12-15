@@ -1,3 +1,4 @@
+import { TransferUsage } from '../filament-inventory/TransferUsage';
 import { appUrl } from '../app-url';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { SEP } from '../separator';
@@ -91,6 +92,7 @@ function HistoryRow({ job, running, printer }: { job: History; running: boolean;
   return <li>
     <strong title={job.filename}>{jobName(job.filename)}</strong>{printer && <span className="device-history-printer" title={job.name}>{job.name}</span>}<time dateTime={job.started}>{when(job.started)}</time>
     <span className="status-text" data-tone={outcomeTone(job, running)} title={reason || undefined}>{outcomeLabel(job, running)}</span>
+    <TransferUsage transfer={job} running={running}/>
     {(job.error || reason) && <p className="device-error">{reason || [job.error, job.recovery].filter(Boolean).join('. ')}</p>}
   </li>;
 }
