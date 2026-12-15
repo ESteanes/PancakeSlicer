@@ -62,6 +62,9 @@ func sendHTTP(ctx context.Context, u *upload) (string, error) {
 	}
 	var resp *http.Response
 	for attempt := 0; ; attempt++ {
+		if err := u.validateStart(); err != nil {
+			return "", err
+		}
 		req, err := build()
 		if err != nil {
 			return "", err

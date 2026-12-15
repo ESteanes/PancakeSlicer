@@ -111,6 +111,6 @@ export async function decode(doc: StoredDoc, get: (key: string) => Promise<Blob 
   const own = documentStrip(doc as Parameters<typeof documentStrip>[0]);
   const { plateSetup, ...moved } = movePlateSetup(state as typeof state & { bedType?: string; flush?: { matrix?: number[] | null } });
   void import('../profiles/plate-setup-move').then((m) => m.adoptStoredPlateSetup(plateSetup, String(doc.printer ?? ''), doc.projectName ?? 'This project'));
-  return { ...moved, processVariant: doc.processVariant ?? null, objects, projectPlates, project: doc.project ? (blobs.get(doc.project) as File) : null,
+  return { ...moved, slotSpools: Array.isArray(doc.slotSpools) ? doc.slotSpools.map((id) => typeof id === 'string' ? id : null) : [], slotSpoolProperties: Array.isArray(doc.slotSpoolProperties) ? doc.slotSpoolProperties.map((f) => f && typeof f.material === 'string' && typeof f.colour === 'string' && /^#[\da-f]{6}$/i.test(f.colour) ? f : null) : [], processVariant: doc.processVariant ?? null, objects, projectPlates, project: doc.project ? (blobs.get(doc.project) as File) : null,
     projectSlots: own ? { filaments: own.filaments, colours: own.colours, mixes: own.mixes } : null };
 }

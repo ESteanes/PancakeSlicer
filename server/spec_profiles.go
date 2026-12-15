@@ -227,6 +227,7 @@ func (s *Server) specProfiles(req *JobRequest, spec *SliceSpec) error {
 	}
 	req.Printer, req.Process, req.Filaments = resolved.Engine.Printer, resolved.Engine.Process, resolved.Engine.Filaments
 	req.Library = &input
+	req.SpoolRequirements = spoolRequirementsOf(&input, resolved.Config)
 	encoded, err := json.Marshal(resolved.EngineValues())
 	if err != nil {
 		return err

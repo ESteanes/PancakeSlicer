@@ -92,6 +92,9 @@ func sendDuet(ctx context.Context, u *upload) (string, error) {
 	if !u.start {
 		return "Uploaded " + u.filename + " to " + u.printer.Name + ".", nil
 	}
+	if err := u.validateStart(); err != nil {
+		return "", err
+	}
 	u.starting()
 	if err := duetGcode(ctx, h, base, `M32 "0:/gcodes/`+u.filename+`"`); err != nil {
 		return "", fmt.Errorf("Uploaded %s, but couldn't start the print automatically: %w", u.filename, err)

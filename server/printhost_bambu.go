@@ -57,6 +57,9 @@ func sendBambu(ctx context.Context, u *upload) (string, error) {
 	if !u.start {
 		return u.placed() + ".", nil
 	}
+	if err := u.validateStart(); err != nil {
+		return "", err
+	}
 	u.starting()
 	return mqttProjectFile(ctx, u, plate, strings.ToUpper(hex.EncodeToString(digest.Sum(nil))))
 }

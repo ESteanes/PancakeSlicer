@@ -26,6 +26,7 @@ import { addFilament, FilamentMenu, PlateTypeField, removeSlot } from '../profil
 import { PresetCombo, requestPreset } from './PresetCombo';
 import { ChangesMark, PresetActions, PrinterChangesMark } from '../profiles/PresetBar';
 import { MenuButton, type MenuEntry } from './Menu';
+import { SpoolPicker } from '../filament-inventory/SpoolPicker';
 import { Caret } from './Caret';
 import { flushSavedPreferences, preferenceText, savePreferences, usePreference } from '../saved-preferences';
 import { printerCover } from '../profiles/metadata';
@@ -185,6 +186,7 @@ function SlotRows() {
         <button type="button" className="btn rail-slot-use" style={inTray[at] && !mix ? undefined : { visibility: 'hidden' }} tabIndex={inTray[at] && !mix ? undefined : -1}
           onClick={() => inTray[at] && void requestPreset('filament', at, inTray[at])}>Use</button>
       </div>}
+      {!mix && <SpoolPicker slot={at}/>}
     </div>
   </div>;
 }

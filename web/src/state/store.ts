@@ -22,7 +22,7 @@ import { findProfile,profileKey } from '../profiles/identity';
 import type { PrinterConnections } from '../printers/connections';
 export { PRESET_META } from '../profiles/model';
 import { resolvedProfile, selectionValues, type ProfileBase } from '../profiles/view';
-import { slotFilaments } from '../profiles/slots';
+import { slotFilaments, stripOf } from '../profiles/slots';
 export { selectCompatibility } from '../profiles/compatibility';
 
 
@@ -231,6 +231,8 @@ export interface State {
   meshErrors: Record<number, number>;
   clipboard: PlateObject[];
   processVariant: { layerHeight: number } | null;
+  slotSpools: (string | null)[];
+  slotSpoolProperties: (import('../filament-inventory/model').FilamentProperties | null)[];
   projectMaterials: { colours: string[]; matrix: number[] | null; multiplier: number | null; builds?: { object: number; instance: number }[] } | null;
   flushDialog: boolean;
   appDialog: 'about' | 'preferences' | 'shortcuts' | 'send' | 'setup' | 'plate' | 'clone' | 'simplify' | 'inventory' | 'objectTable' | 'createPrinter' | 'mixed' | 'what' | null;
@@ -329,6 +331,8 @@ let state: State = {
   clipboard: [],
   
   processVariant: null,
+  slotSpools: [],
+  slotSpoolProperties: [],
   projectMaterials: null,
   flushDialog: false,
   appDialog: null,
@@ -362,6 +366,13 @@ export const getState = () => state;
 export function setState(patch: Partial<State> | ((s: State) => Partial<State>)) {
   const finishTiming = timeInteraction('store');
   let next = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
+  if (next.slotSpools === state.slotSpools && (next.printer !== state.printer || next.records !== state.records || next.project !== state.project)) {
+    const before = stripOf(state), after = stripOf(next);
+    const oldIndex = (id: string | undefined, i: number) => next.printer === state.printer && next.project === state.project && id !== undefined && after.filaments[i] === before.filaments[before.ids.indexOf(id)] ? before.ids.indexOf(id) : -1;
+    next.slotSpools = after.ids.map((id, i) => state.slotSpools[oldIndex(id, i)] ?? null);
+    next.slotSpoolProperties = after.ids.map((id, i) => state.slotSpoolProperties[oldIndex(id, i)] ?? null);
+  }
+
   const selected = next.selected;
   if (selected && !next.objects.some((o) => o.id === selected.object && o.instances.some((i) => i.id === selected.instance))) {
     next.selected = null;
@@ -589,7 +600,7 @@ export function removeSelected() {
 export function deleteAll() {
   const n = state.objects.length;
   undoable('Delete all', () => setState((s) => !s.project && s.projectPlates.length ? { objects: [], selected: null, job: markStale(s.job) }
-    : { objects: [], selected: null, project: null, projectPlates: [], plateIndex: 1, wipeTowerPos: {}, projectName: null, projectMaterials: null, projectPresets: null, projectSlotValues: null, projectSlots: null, job: markStale(s.job) }));
+    : { objects: [], selected: null, slotSpools: [], slotSpoolProperties: [], project: null, projectPlates: [], plateIndex: 1, wipeTowerPos: {}, projectName: null, projectMaterials: null, projectPresets: null, projectSlotValues: null, projectSlots: null, job: markStale(s.job) }));
   if (n) (n === 1 ? toast('deleted_object', undefined, { action: { label: 'Undo', run: undo } }) : toast('deleted_objects', { n }, { action: { label: 'Undo', run: undo } }));
 }
 

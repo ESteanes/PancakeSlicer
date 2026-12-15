@@ -28,6 +28,7 @@ import (
 )
 
 type workspaceStore struct {
+	spoolBusy      func(string) bool
 	mu             sync.Mutex
 	root           string
 	cached         *workspaceData
@@ -988,6 +989,10 @@ func (st *workspaceStore) putValue(w http.ResponseWriter, r *http.Request, kind 
 				return
 			}
 			if kind == "filament-inventory" {
+				if err := st.keepActiveSpoolProperties(d, in.Document); err != nil {
+					workspaceFailure(w, 409, "spool_printer_busy", err.Error(), "wait_printer", v.Revision)
+					return
+				}
 				if failure := keepLoadedSpools(d, lib, in.Document); failure != nil {
 					recovery := "unload_spool"
 					if failure.status >= 500 {

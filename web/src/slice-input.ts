@@ -41,6 +41,10 @@ export function projectValues(s = getState()): ProjectValues {
   const process: Config = { ...s.projectPresets?.process, ...s.dirty.process };
   const filaments: Config[] = slotFilaments(s).map((key, i) => ({ ...s.projectPresets?.filaments[i], ...s.filamentEdits[key] }));
   if (s.projectMaterials && s.project) filaments.forEach((f, i) => { f.filament_colour = [filamentColor(s, i + 1)]; });
+  filaments.forEach((filament, i) => {
+    const requested = s.slotSpoolProperties[i];
+    if (requested) filament.filament_colour = [requested.colour];
+  });
   const plate = s.projectPlates.find((p) => p.index === s.plateIndex);
   const tower = !s.project ? s.wipeTowerPos[s.plateIndex] : undefined;
   if (tower) [process.wipe_tower_x, process.wipe_tower_y] = [[tower[0]], [tower[1]]];

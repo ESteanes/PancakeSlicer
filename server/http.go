@@ -82,13 +82,14 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	desktopReadyNonce := os.Getenv("ORCA_DESKTOP_READY_NONCE")
 	healthProbe := jobs.cfg.NativeHealth
 	mux := http.NewServeMux()
-	workspace := &workspaceStore{root: filepath.Join(c.DataDir, "workspace")}
+	workspace := &workspaceStore{root: filepath.Join(c.DataDir, "workspace"), spoolBusy: s.spoolPrinterBusy}
 	workspace.spoolLibrary = s.withLibrary
 	workspace.register(mux)
 	s.workspace = workspace
 	s.pruneSpoolAssignmentsAtStartup()
 	s.spoolUsageRoutes(mux)
 	s.spoolAssignmentRoutes(mux)
+	s.spoolValidationRoutes(mux)
 	s.versionRoutes(mux)
 	s.blobs = &blobStore{root: filepath.Join(c.DataDir, "blobs"), limit: blobCacheBytes}
 	s.blobs.register(mux, c.MaxUploadSize)

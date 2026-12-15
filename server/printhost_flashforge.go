@@ -122,6 +122,9 @@ func sendFlashforge(ctx context.Context, u *upload) (string, error) {
 	if !u.start {
 		return "Uploaded " + name + " to " + u.printer.Name + ".", nil
 	}
+	if err := u.validateStart(); err != nil {
+		return "", err
+	}
 	u.starting()
 	if _, err := c.command("M23 0:/user/"+name, 30*time.Second); err != nil {
 		return "", fmt.Errorf("Uploaded %s, but couldn't start the print automatically: %w", name, err)
@@ -195,6 +198,9 @@ func sendFlashforgeAPI(ctx context.Context, u *upload, name string) (string, err
 		req.Header.Set(k, v)
 	}
 	if u.start {
+		if err := u.validateStart(); err != nil {
+			return "", err
+		}
 		u.starting()
 	}
 	if resp, err = client.Do(req); err != nil {

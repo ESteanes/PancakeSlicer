@@ -27,6 +27,7 @@ import (
 )
 
 type JobRequest struct {
+	SpoolRequirements []printSpoolRequirement `json:"spoolRequirements,omitempty"`
 	IgnoredSettings        []string         `json:"ignored_settings,omitempty"`
 	AutoOrient             bool             `json:"auto_orient,omitempty"`
 	Library                *resolve.Request `json:"library,omitempty"`
