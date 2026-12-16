@@ -7,6 +7,8 @@ import { useStore } from '../state/store';
 import { dismissInventoryError, loadInventory, retryInventorySave, saveInventory, useInventory, type SaveResult } from './store';
 import { grams, materialKey, spoolColour, spoolDescription, spoolError, stockStatus, type FilamentProperties, type Spool } from './model';
 import UsageDialog from './UsageDialog';
+import { liveAssignment, loadSpoolAssignments, spoolAssignmentsSnapshot, useSpoolAssignments } from './assignments';
+import { spoolPlace } from './place';
 import './inventory.css';
 
 const MATERIALS = ['PLA', 'PLA+', 'PETG', 'ABS', 'ASA', 'TPU', 'PA', 'PC', 'PVA', 'HIPS'];
@@ -89,13 +91,14 @@ function SpoolEditor({ spool, close }: { spool?: Spool; close(): void }) {
   </Modal>;
 }
 
-function DeleteDialog({ spool, close }: { spool: Spool; close(): void }) {
+function DeleteDialog({ spool, place, close }: { spool: Spool; place?: string; close(): void }) {
   const inventory = useInventory(), busy = inventory.state === 'saving' || inventory.state === 'loading';
   const leave = () => { dismissInventoryError(); close(); };
   const dismiss = () => { if (!busy) leave(); };
   return <Modal size="s" label="Delete spool" onClose={dismiss} alert><ModalTitle title="Delete spool?" onClose={dismiss} />
-    <ModalBody><p>Remove <strong>{spool.name}</strong> ({grams(spool.remainingGrams)} remaining) from your inventory?</p><Recovery settled={(result) => { if (result.saved) close(); }} /></ModalBody>
-    <ModalFooter><button type="button" className="btn" disabled={busy} onClick={leave}>Cancel</button><button type="button" className="btn-danger" disabled={inventory.state !== 'ready'} onClick={() => void saveInventory({ kind: 'delete', spool }).then((result) => { if (result.saved) close(); })}>Delete spool</button></ModalFooter>
+    <ModalBody>{place ? <p><strong>{spool.name}</strong> is loaded in {place}. Unload it there before deleting it.</p>
+      : <p>Remove <strong>{spool.name}</strong> ({grams(spool.remainingGrams)} remaining) from your inventory?</p>}<Recovery settled={(result) => { if (result.saved) close(); }} /></ModalBody>
+    <ModalFooter><button type="button" className="btn" disabled={busy} onClick={leave}>Cancel</button><button type="button" className="btn-danger" disabled={inventory.state !== 'ready' || !!place} onClick={() => void saveInventory({ kind: 'delete', spool }).then((result) => { if (result.saved) close(); })}>Delete spool</button></ModalFooter>
   </Modal>;
 }
 
@@ -103,7 +106,9 @@ export default function InventoryDialog({ close }: { close(): void }) {
   const inventory = useInventory();
   const [query, setQuery] = useState(''), [material, setMaterial] = useState(''), [stock, setStock] = useState('all');
   const [selection, setSelection] = useState<Selection | null>(null);
-  useEffect(() => { if (!inventory.pending) void loadInventory(); }, []);
+  const assignments = useSpoolAssignments(), printers = useStore((s) => s.records.printers);
+  useEffect(() => { if (!inventory.pending) void loadInventory(); if (!spoolAssignmentsSnapshot().pending) void loadSpoolAssignments(); }, []);
+  const places = useMemo(() => new Map(assignments.assignments.filter((row) => liveAssignment(printers, row)).map((row) => [row.spoolId, spoolPlace(printers, row)])), [assignments.assignments, printers]);
   const { spools } = inventory.document, ready = inventory.state === 'ready', busy = inventory.state === 'saving' || inventory.state === 'loading';
   const available = spools.filter((spool) => spool.remainingGrams > 0);
   const materials = [...new Set(spools.flatMap((spool) => spool.filament ? [spool.filament.material] : []))].sort();
@@ -126,7 +131,7 @@ export default function InventoryDialog({ close }: { close(): void }) {
       </div>}
       <ul className="inventory-list" aria-label="Spools">{shown.map((spool) => <li key={spool.id} className="inventory-spool" data-stock={stockStatus(spool)}>
         <span className="inventory-reel" style={{ borderColor: spoolColour(spool) }} aria-hidden="true" />
-        <div className="inventory-spool-details"><h3>{spool.name}</h3><p>{spoolDescription(spool)}</p>{spool.location && <p className="inventory-location">{spool.location}</p>}</div>
+        <div className="inventory-spool-details"><h3>{spool.name}</h3><p>{spoolDescription(spool)}</p>{spool.location && <p className="inventory-location">{spool.location}</p>}{places.has(spool.id) && <p className="inventory-loaded-in">Loaded in {places.get(spool.id)}</p>}</div>
         <div className="inventory-weight"><div><strong>{grams(spool.remainingGrams)}</strong><span>{STATUS[stockStatus(spool)]}</span></div><progress value={spool.remainingGrams} max={spool.capacityGrams} aria-label={`${spool.name} remaining filament`} /><span>of {grams(spool.capacityGrams)}</span></div>
         <div className="inventory-spool-actions"><button type="button" className="btn" disabled={!ready} onClick={() => choose('usage', spool)}>Record usage</button><button type="button" className="btn" disabled={!ready} onClick={() => choose('correction', spool)}>Correct remaining</button><button type="button" className="btn-ghost" disabled={!ready} onClick={() => choose('edit', spool)}>Edit</button><button type="button" className="btn-ghost" disabled={!ready} onClick={() => choose('delete', spool)}>Delete</button></div>
       </li>)}</ul>
@@ -141,6 +146,6 @@ export default function InventoryDialog({ close }: { close(): void }) {
     {selection?.kind === 'add' && <SpoolEditor close={() => setSelection(null)} />}
     {selection?.kind === 'edit' && <SpoolEditor spool={selection.spool} close={() => setSelection(null)} />}
     {(selection?.kind === 'usage' || selection?.kind === 'correction') && <UsageDialog spool={selection.spool} revision={selection.revision} mode={selection.kind} close={() => setSelection(null)} />}
-    {selection?.kind === 'delete' && <DeleteDialog spool={selection.spool} close={() => setSelection(null)} />}
+    {selection?.kind === 'delete' && <DeleteDialog spool={selection.spool} place={places.get(selection.spool.id)} close={() => setSelection(null)} />}
   </>;
 }

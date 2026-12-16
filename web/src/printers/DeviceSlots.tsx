@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { LoadedSpoolPicker } from '../filament-inventory/LoadedSpoolPicker';
+import { LoadedSpoolPicker, LoadedSpoolsStatus } from '../filament-inventory/LoadedSpoolPicker';
 import { Dropdown } from '../components/Dropdown';
 import { FilamentColourMenu } from '../profiles/FilamentColourMenu';
 import { toast, useStore } from '../state/store';
@@ -34,8 +34,9 @@ export function SlotsCard({ printer, live }: { printer: string; live: boolean })
       <Dropdown className="combo" aria-label={`${labels[i].label} filament`} value={slot.filament} placeholder="Pick a filament…"
         options={[{ value: '', label: 'Pick a filament…' }, ...filaments]}
         onValueChange={(v) => edit(printer, (x) => ({ ...x, slots: x.slots.map((s) => s.id === slot.id ? { ...s, filament: v } : s) }))}/>
-      <LoadedSpoolPicker printer={printer} slotId={slot.id}/>
+      <LoadedSpoolPicker printer={printer} slotId={slot.id} label={labels[i].label}/>
     </div>)}
+    <LoadedSpoolsStatus/>
     </div>
   </section>;
 }

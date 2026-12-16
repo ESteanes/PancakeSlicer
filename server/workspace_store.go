@@ -23,6 +23,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/OrcaSlicer/OrcaSlicer/server/resolve"
 )
 
 type workspaceStore struct {
@@ -34,6 +36,7 @@ type workspaceStore struct {
 	leases         map[string]*projectLease
 	watch          sync.Mutex
 	sessionChanged chan struct{}
+	spoolLibrary   func(func(*resolve.Library, error))
 }
 
 func (st *workspaceStore) sessionWritten() {
@@ -965,32 +968,47 @@ func (st *workspaceStore) putValue(w http.ResponseWriter, r *http.Request, kind 
 		in.Document = document
 	}
 	digest := workspaceDigest([]any{kind, in})
-	st.locked(w, func(d *workspaceData) {
-		if workspaceReplay(w, d, in.OperationID, digest) {
-			return
+	run := func(fn func(*resolve.Library, error)) { fn(nil, nil) }
+	if kind == "filament-inventory" && st.spoolLibrary != nil {
+		run = st.spoolLibrary
+	}
+	run(func(lib *resolve.Library, libErr error) {
+		if libErr != nil {
+			lib = nil
 		}
-		v := d.Values[kind]
-		if v.Revision != in.ExpectedRevision {
-			failure := workspaceError("revision_conflict", "Heads up — someone else changed saved "+kind+". Reload before applying your changes!", "reload_and_reapply", v.Revision)
-			failure["document"] = v.Document
-			writeJSON(w, 409, failure)
-			return
-		}
-		if kind == "filament-inventory" {
-			if err := keepLoadedSpools(d, in.Document); err != nil {
-				workspaceFailure(w, 409, "spool_is_loaded", err.Error(), "unload_spool", v.Revision)
+		st.locked(w, func(d *workspaceData) {
+			if workspaceReplay(w, d, in.OperationID, digest) {
 				return
 			}
-			if err := unchangedSpoolBalances(v.Document, in.Document); err != nil {
-				workspaceFailure(w, 409, "spool_balance_changed", err.Error(), "record_spool_usage", v.Revision)
+			v := d.Values[kind]
+			if v.Revision != in.ExpectedRevision {
+				failure := workspaceError("revision_conflict", "Heads up — someone else changed saved "+kind+". Reload before applying your changes!", "reload_and_reapply", v.Revision)
+				failure["document"] = v.Document
+				writeJSON(w, 409, failure)
 				return
 			}
-		}
-		v = workspaceValue{v.Revision + 1, in.Document}
-		d.Values[kind] = v
-		if st.commit(w, d, in.OperationID, digest, map[string]any{"revision": v.Revision, "operationId": in.OperationID}) && kind == "session" {
-			st.sessionWritten()
-		}
+			if kind == "filament-inventory" {
+				if failure := keepLoadedSpools(d, lib, in.Document); failure != nil {
+					recovery := "unload_spool"
+					if failure.status >= 500 {
+						recovery = "export_and_repair"
+					} else if failure.code == "invalid_inventory" {
+						recovery = "correct_inventory"
+					}
+					workspaceFailure(w, failure.status, failure.code, failure.message, recovery, v.Revision)
+					return
+				}
+				if err := unchangedSpoolBalances(v.Document, in.Document); err != nil {
+					workspaceFailure(w, 409, "spool_balance_changed", err.Error(), "record_spool_usage", v.Revision)
+					return
+				}
+			}
+			v = workspaceValue{v.Revision + 1, in.Document}
+			d.Values[kind] = v
+			if st.commit(w, d, in.OperationID, digest, map[string]any{"revision": v.Revision, "operationId": in.OperationID}) && kind == "session" {
+				st.sessionWritten()
+			}
+		})
 	})
 }
 func (st *workspaceStore) assetPath(key string) string {

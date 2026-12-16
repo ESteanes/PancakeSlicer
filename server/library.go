@@ -129,6 +129,18 @@ func (s *Server) libraryDocument() (*resolve.Library, error) {
 	l := s.library
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return s.libraryDocumentLocked()
+}
+
+func (s *Server) withLibrary(fn func(*resolve.Library, error)) {
+	l := s.library
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fn(s.libraryDocumentLocked())
+}
+
+func (s *Server) libraryDocumentLocked() (*resolve.Library, error) {
+	l := s.library
 	st, statErr := os.Stat(filepath.Join(l.dir, libraryFile))
 	if statErr == nil && l.parsed != nil && l.parsedSize == st.Size() && l.parsedTime.Equal(st.ModTime()) {
 		return l.parsed, nil
@@ -1101,6 +1113,12 @@ func (s *Server) libraryRoutes(mux *http.ServeMux) {
 		if sameLibraryDocument(in.Document, e.Document) {
 			writeJSON(w, 200, l.libraryAnswer(e, map[string]any{"revision": revision, "operationId": in.OperationID}))
 			return
+		}
+		if spoolSlotsRemoved(previous, next) {
+			if err := s.pruneSpoolAssignments(next); err != nil {
+				libraryFailure(w, 503, "workspace_unavailable", "Oops! Couldn't unload spools from the changed printer slots ("+storageCause(err)+"), so nothing was changed.", "retry_storage", revision)
+				return
+			}
 		}
 		in.Document["revision"] = json.RawMessage(fmt.Sprint(revision + 1))
 		e.Document = in.Document

@@ -2,6 +2,7 @@ import { LIBRARY_SCHEMA, type LibraryRecords } from '../profiles/records';
 import type { DemoCatalog } from './resolver';
 import { NO_ENGINE, SAMPLE_JOB } from './config';
 import { GITHUB_URL } from '../build-info';
+import { liveSpoolSlot, spoolPlace } from '../filament-inventory/place';
 import { spoolError, validId, validReferenceId, type Spool } from '../filament-inventory/model';
 type Row = Record<string, any>;
 interface Seed { library: LibraryRecords; preferences: Row; session: Row; printCatalog: Row[]; projects: Row[] }
@@ -170,7 +171,12 @@ async function handle(request: Request): Promise<Response> {
   }
   if (path === 'library') {
     if (method === 'GET') return json({ document: s.library, problems: {}, notices: [] });
-    const input = await body(request); s.library = { ...input.document, revision: input.expectedRevision + 1 }; save(s);
+    const input = await body(request); s.library = { ...input.document, revision: input.expectedRevision + 1 };
+    if (s.spoolAssignments) {
+      const kept = s.spoolAssignments.document.assignments.filter(row => liveSpoolSlot(s.library.printers ?? [], row));
+      if (kept.length !== s.spoolAssignments.document.assignments.length) s.spoolAssignments = { revision: s.spoolAssignments.revision + 1, document: { assignments: kept } };
+    }
+    save(s);
     return json({ revision: s.library.revision, operationId: input.operationId, document: s.library, problems: {}, notices: [] });
   }
   if (path === 'session' || path === 'preferences') {
@@ -180,23 +186,33 @@ async function handle(request: Request): Promise<Response> {
   }
   if (path === 'spool-assignments') {
     const saved = s.spoolAssignments ?? { revision: 0, document: { assignments: [] } };
-    if (method === 'GET') return json(saved);
+    const printers = s.library.printers ?? [];
+    const failure = (status: number, code: string, error: string, recovery: string, revision = saved.revision) => json({ error, name: code === 'revision_conflict' ? 'ProjectConflictError' : 'WorkspaceError', code, recovery, revision }, status);
+    if (method === 'GET') return json({ revision: saved.revision, document: { assignments: saved.document.assignments.filter(row => liveSpoolSlot(printers, row)) } });
     if (method !== 'PUT') return json({ error: 'Method not allowed.' }, 405);
-    const input = await body(request), digest = JSON.stringify(input), prior = s.spoolAssignmentOperations?.[input.operationId];
-    if (prior) return prior.digest === digest ? json(prior.response) : json({ error: 'This operation ID was already used.', code: 'operation_conflict' }, 409);
-    if (!validId(input.operationId) || !validReferenceId(input.printerId) || !validReferenceId(input.slotId) || input.spoolId !== '' && !validId(input.spoolId) || !Number.isSafeInteger(input.expectedRevision)) return json({ error: 'Invalid loaded spool.', code: 'invalid_spool_assignment' }, 400);
-    if (input.expectedRevision !== saved.revision) return json({ error: 'Loaded spools changed. Refresh before editing.', code: 'revision_conflict' }, 409);
+    const input = await body(request);
+    if (!validId(input.operationId) || !validReferenceId(input.printerId) || !validReferenceId(input.slotId) || input.spoolId !== '' && !validId(input.spoolId) || !Number.isSafeInteger(input.expectedRevision)) return failure(400, 'invalid_spool_assignment', 'Provide a printer slot, optional spool, revision and operation ID.', 'review_spool', 0);
+    const digest = JSON.stringify(input), prior = s.spoolAssignmentOperations?.[input.operationId];
+    if (prior) return prior.digest === digest ? json(prior.response) : failure(409, 'operation_conflict', 'Heads up — this operationId was already used for different data.', 'reload_and_reapply', 0);
+    if (input.expectedRevision !== saved.revision) return failure(409, 'revision_conflict', 'Loaded spools changed. Refresh before changing this slot.', 'reload_and_reapply');
+    const here = (row: { printerId: string; slotId: string }) => row.printerId === input.printerId && row.slotId === input.slotId;
+    if (!input.spoolId && !saved.document.assignments.some(here)) return json({ ...saved, operationId: input.operationId, changed: false });
+    let rows = saved.document.assignments;
     if (input.spoolId) {
-      const printer = s.library.printers.find(p => p.id === input.printerId && !p.archived);
-      if (!printer?.slots.some(slot => slot.id === input.slotId)) return json({ error: 'This printer slot no longer exists.', code: 'spool_slot_missing' }, 409);
-      if (!s.inventory?.document.spools.some((spool: Spool) => spool.id === input.spoolId)) return json({ error: 'The spool no longer exists.', code: 'inventory_spool_missing' }, 409);
-      if (saved.document.assignments.some(row => row.spoolId === input.spoolId && (row.printerId !== input.printerId || row.slotId !== input.slotId))) return json({ error: 'Unload this spool from its other slot first.', code: 'spool_already_loaded' }, 409);
+      if (!printers.some(p => p.id === input.printerId && !p.archived && p.slots.some(slot => slot.id === input.slotId))) return failure(409, 'spool_slot_missing', 'This printer slot no longer exists. Refresh the printer.', 'review_spool');
+      const other = rows.find(row => row.spoolId === input.spoolId && !here(row) && liveSpoolSlot(printers, row));
+      if (other) return failure(409, 'spool_already_loaded', `This spool is already loaded in ${spoolPlace(printers, other)}. Unload it there before moving it.`, 'unload_spool');
+      if (!s.inventory?.document.spools.some((spool: Spool) => spool.id === input.spoolId)) return failure(409, 'inventory_spool_missing', 'The selected spool no longer exists.', 'reload_and_reapply');
+      rows = rows.filter(row => liveSpoolSlot(printers, row));
     }
-    const assignments = saved.document.assignments.filter(row => row.printerId !== input.printerId || row.slotId !== input.slotId);
+    const assignments = rows.filter(row => !here(row));
     if (input.spoolId) assignments.push({ printerId: input.printerId, slotId: input.slotId, spoolId: input.spoolId });
     s.spoolAssignments = { revision: saved.revision + 1, document: { assignments } };
-    const response = { ...s.spoolAssignments, operationId: input.operationId };
-    s.spoolAssignmentOperations ??= {}; s.spoolAssignmentOperations[input.operationId] = { digest, response }; save(s);
+    const response = { ...s.spoolAssignments, operationId: input.operationId, changed: true };
+    s.spoolAssignmentOperations ??= {}; s.spoolAssignmentOperations[input.operationId] = { digest, response };
+    const ids = Object.keys(s.spoolAssignmentOperations);
+    for (const id of ids.slice(0, Math.max(0, ids.length - 100))) delete s.spoolAssignmentOperations[id];
+    save(s);
     return json(response);
   }
   if (path === 'filament-inventory/usage') {
@@ -243,7 +259,8 @@ async function handle(request: Request): Promise<Response> {
     const receipt = s.inventoryOperations?.[input.operationId], encoded = JSON.stringify({ operationId: input.operationId, expectedRevision: input.expectedRevision, document });
     if (receipt) return receipt.input === encoded ? json(receipt.response) : json({ error: 'Heads up — this operationId was already used for different data.', code: 'operation_conflict', recovery: 'reload_and_reapply' }, 409);
     if (input.expectedRevision !== inventory.revision) return json({ error: 'Heads up — someone else changed saved filament-inventory. Reload before applying your changes!', code: 'revision_conflict', recovery: 'reload_and_reapply', ...inventory }, 409);
-    if (s.spoolAssignments?.document.assignments.some(row => !document.spools.some(spool => spool.id === row.spoolId))) return json({ error: 'Unload the spool before deleting it.', code: 'spool_is_loaded' }, 409);
+    const loaded = s.spoolAssignments?.document.assignments.find(row => !document.spools.some(spool => spool.id === row.spoolId) && liveSpoolSlot(s.library.printers ?? [], row));
+    if (loaded) return json({ error: `${(inventory.document.spools as Spool[]).find(spool => spool.id === loaded.spoolId)?.name ?? 'This spool'} is loaded in ${spoolPlace(s.library.printers ?? [], loaded)}. Unload it there before deleting it.`, name: 'WorkspaceError', code: 'spool_is_loaded', recovery: 'unload_spool', revision: inventory.revision }, 409);
     if ((inventory.document.spools as Spool[]).some(old => document.spools.some(spool => spool.id === old.id && spool.remainingGrams !== old.remainingGrams))) return json({ error: 'Use Record usage or Correct remaining to change an existing spool’s balance.', name: 'WorkspaceError', code: 'spool_balance_changed', recovery: 'record_spool_usage', revision: inventory.revision }, 409);
     const response = { revision: inventory.revision + 1, operationId: input.operationId };
     s.inventory = { revision: response.revision, document };

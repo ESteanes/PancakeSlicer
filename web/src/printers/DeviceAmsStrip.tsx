@@ -11,7 +11,7 @@ import type { Tray } from './connections';
 import { pickSlotFilament, reportedUnits, setupOf } from './device-slots';
 import { NozzleBar } from './DeviceSlots';
 import { feedOf } from './feeds';
-import { LoadedSpoolPicker } from '../filament-inventory/LoadedSpoolPicker';
+import { LoadedSpoolPicker, LoadedSpoolsStatus } from '../filament-inventory/LoadedSpoolPicker';
 import { materialNote, mismatch, slotOf, trayLibraryFilament, useFilamentType, usePrinterSlots, type SlotReport } from './slots';
 
 interface Choice { key: string; name: string; type: string }
@@ -92,7 +92,8 @@ export function AmsCard({ printer, model, trays, busy, act }: { printer: string;
       {g.trays.map((tray) => <Tile key={tray.id} printer={printer} tray={tray} where={g.where(tray)} slot={slotAt(tray)} colour={colourOf(tray)} chosen={chosenOf(tray)} name={choices.find((c) => c.key === chosenOf(tray))?.name}
         selected={tray.id === current?.tray.id} select={() => pick(tray.id)} />)}</div>)}</Strip>
     {current && <SlotBar key={current.tray.id} printer={printer} tray={current.tray} where={current.where} slot={slotAt(current.tray)} report={reportOf(current.tray)} chosen={chosenOf(current.tray)} choices={choices} busy={busy || choosing} choose={choose(current.tray)} />}
-    {inventorySlot && <div className="device-bar-spool"><LoadedSpoolPicker printer={printer} slotId={inventorySlot}/></div>}
+    {inventorySlot && current && <div className="device-bar-spool"><LoadedSpoolPicker printer={printer} slotId={inventorySlot} label={current.where}/></div>}
+    <LoadedSpoolsStatus/>
   </section>;
 }
 
