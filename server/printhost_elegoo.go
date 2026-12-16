@@ -215,7 +215,7 @@ func sendElegoo(ctx context.Context, u *upload) (string, error) {
 	if !u.start {
 		return "Uploaded " + u.filename + " to " + p.Name + ".", nil
 	}
-	if err := u.validateStart(); err != nil {
+	if err := u.validateStart(true); err != nil {
 		return "", err
 	}
 	u.starting()

@@ -92,7 +92,7 @@ func sendDuet(ctx context.Context, u *upload) (string, error) {
 	if !u.start {
 		return "Uploaded " + u.filename + " to " + u.printer.Name + ".", nil
 	}
-	if err := u.validateStart(); err != nil {
+	if err := u.validateStart(true); err != nil {
 		return "", err
 	}
 	u.starting()

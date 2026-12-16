@@ -64,7 +64,7 @@ func sendPlanOf(lib *resolve.Library, req *resolve.Request, sliced *BambuJobMapp
 					if slotID(trays[k]) == ref.String() {
 						row.tray = &trays[k]
 						row.Reported = &sendMaterial{trays[k].Type, trays[k].Color}
-						if trays[k].Type != "" && strings.EqualFold(trays[k].Type, row.Expected.Type) && normalizedSpoolColour(row.Expected.Color) != "" && normalizedSpoolColour(trays[k].Color) == normalizedSpoolColour(row.Expected.Color) {
+						if trays[k].Type != "" && strings.EqualFold(trays[k].Type, row.Expected.Type) {
 							row.State = "confirmed"
 						}
 					}
@@ -83,7 +83,7 @@ func (plan sendPlan) mapping(override []string) ([]int, []bambuTrayAddress, *sen
 			v0[i], v1[i] = -1, bambuTrayAddress{255, 255}
 			continue
 		}
-		overridden := row.State == "mismatch" && row.tray != nil && row.tray.Type != "" && containsString(override, row.Slot) && normalizedSpoolColour(row.Expected.Color) != "" && normalizedSpoolColour(row.tray.Color) == normalizedSpoolColour(row.Expected.Color)
+		overridden := row.State == "mismatch" && row.tray != nil && row.tray.Type != "" && containsString(override, row.Slot)
 		if row.tray == nil || row.State != "confirmed" && !overridden {
 			return nil, nil, &plan.Slots[i]
 		}

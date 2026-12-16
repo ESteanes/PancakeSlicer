@@ -1,4 +1,4 @@
-import { SpoolPreflight, useSpoolPreflight } from '../filament-inventory/preflight';
+import { SpoolPreflight, spoolConfirmations, useSpoolPreflight } from '../filament-inventory/preflight';
 import { SEP } from '../separator';
 import { preprintMaterialChecks } from '../multinozzle/material-checks';
 import { useSlicedMapping } from '../multinozzle/sliced-mapping';
@@ -122,7 +122,7 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
   const [amsError, setAmsError] = useState('');
   const [plan, setPlan] = useState<SendPlanSlot[] | null>(null);
   const [planError, setPlanError] = useState('');
-  const trayKey = JSON.stringify(trays?.map((t) => [t.id, t.type, t.color]) ?? null);
+  const trayKey = JSON.stringify(trays?.map((t) => [t.id, t.type]) ?? null);
   useEffect(() => {
     setPlan(null); setPlanError('');
     if (!bambu || !jobId || !jobReady) return;
@@ -136,6 +136,7 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
   const used = (plan ?? []).filter((row) => row.used);
   const unmapped = used.flatMap((row) => row.state === 'unassigned' ? [`Filament ${row.filament}'s slot isn't on a tray of this printer.`]
     : row.state === 'mismatch' && !row.reported?.type ? [`Filament ${row.filament}'s tray (${where(row)}) ${row.reported ? 'is empty' : "isn't reported by the printer"}.`] : []);
+  const mismatched = used.filter((row) => row.state === 'mismatch' && !!row.reported?.type);
   const usedSlots = new Set(plan?.some((row) => row.used) ? used.map((row) => row.filament)
     : (sliced?.mapping?.materials ?? []).filter((m) => m.object || m.support).map((m) => m.slot));
   const listed = filaments.flatMap((f, i) => !usedSlots.size || usedSlots.has(i + 1) ? [{ f, i }] : []);
@@ -162,10 +163,15 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
   const materialBlocks = materials.filter((row) => row.blocked);
   const send = async (start: boolean) => {
     if (!jobId) return;
-    if (start && warnings.length && !await confirmDialog('Check printer setup', warnings.join('\n'), ['Print anyway', 'Cancel'])) return;
-    if (start && !spoolCheck.plan?.ready) { spoolCheck.refresh(); return; }
-    const options = elegoo ? { bed_leveling: leveling, timelapse } : !bambu ? {} : { bed_leveling: leveling, flow_cali: flowCali, vibration_cali: vibration, timelapse: capabilities.timelapse && timelapse };
-    await printerSend.submit(printer, jobId, { start, filename: exportFilename(), ...options });
+    const plan = spoolCheck.plan;
+    const confirmations = start ? [...warnings, ...mismatched.map((row) =>
+      `Filament ${row.filament} (${where(row)}): the printer reports ${row.reported!.type} there; this print expects ${row.expected.type || 'another material'}.`), ...spoolConfirmations(plan)] : [];
+    if (confirmations.length && !await confirmDialog('Print anyway?', confirmations.join('\n'), ['Print anyway', 'Cancel'])) return;
+    const options = elegoo ? { bed_leveling: leveling, timelapse } : !bambu ? {} : { bed_leveling: leveling, flow_cali: flowCali, vibration_cali: vibration, timelapse: capabilities.timelapse && timelapse,
+      ...(start && mismatched.length ? { override: mismatched.map((row) => row.slot) } : {}) };
+    const spools = start ? { requested_spools: getState().slotSpools.map((id) => id ?? ''), ...(plan?.confirm ? { spool_confirm: plan.confirm } : {}) } : {};
+    await printerSend.submit(printer, jobId, { start, filename: exportFilename(), ...options, ...spools });
+    if (start && printerSend.machine.get().value === 'failed') spoolCheck.refresh();
   };
   const handOff = async () => {
     if (!jobId) return;
@@ -213,7 +219,7 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
       <ModalFooter>
         {busy && t?.state !== 'starting' ? <button type="button" className="btn" disabled={t?.state !== 'uploading'} onClick={() => printerSend.cancel()}>Cancel upload</button> : busy ? <button type="button" className="btn-primary" onClick={close}>Done</button> : failedSend ? <>
           {t?.reason === 'credentials' && <button type="button" className="btn" onClick={() => { printerSend.reset(); edit(); }}>Connection settings</button>}
-          <button type="button" className="btn-primary" disabled={!!blocked || !!t?.start && !spoolCheck.plan?.ready} onClick={() => void send(!!t?.start)}>Retry</button>
+          <button type="button" className="btn-primary" disabled={!!blocked || !!t?.start && spoolCheck.loading} onClick={() => void send(!!t?.start)}>Retry</button>
         </> : <>
           <button type="button" className="btn" onClick={() => { close(); openDevice(); }}>Open in Device</button>
           <button type="button" className="btn-primary" onClick={close}>Done</button>
@@ -260,7 +266,7 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
         ? <button type="button" className="btn-primary" disabled={!!blocked || !!working} onClick={() => void handOff()}>Open in Bambu Connect</button>
         : <button type="button" className="btn-primary" disabled={!!blocked} onClick={() => void download()}>Download .gcode.3mf</button>) : <>
         <button type="button" className="btn" disabled={busy || !!blocked} onClick={() => void send(false)}>Upload only</button>
-        <button type="button" className="btn-primary" disabled={busy || !!blocked || needsMap || running || !!materialBlocks.length || !spoolCheck.plan?.ready} onClick={() => void send(true)}>Print</button>
+        <button type="button" className="btn-primary" disabled={busy || !!blocked || needsMap || running || !!materialBlocks.length || spoolCheck.loading} onClick={() => void send(true)}>Print</button>
       </>}
     </ModalFooter>
   </>;

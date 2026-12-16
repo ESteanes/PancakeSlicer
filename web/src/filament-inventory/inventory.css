@@ -56,3 +56,5 @@
 :where(.orca-parity) .inventory-loaded-spool .combo { width: 100%; min-width: 0; }
 :where(.orca-parity) .inventory-loaded-status { display: grid; gap: 6px; min-width: 0; grid-column: 1 / -1; }
 :where(.orca-parity) .inventory-loaded-in { font: var(--t-small); color: var(--ink-3); margin-top: 4px !important; }
+:where(.orca-parity) .inventory-slot { display: grid; gap: 4px; min-width: 0; margin: 0 0 4px 32px; }
+:where(.orca-parity) .inventory-slot .dropdown { width: 100%; min-width: 0; font: var(--t-small); }

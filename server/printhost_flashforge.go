@@ -122,7 +122,7 @@ func sendFlashforge(ctx context.Context, u *upload) (string, error) {
 	if !u.start {
 		return "Uploaded " + name + " to " + u.printer.Name + ".", nil
 	}
-	if err := u.validateStart(); err != nil {
+	if err := u.validateStart(true); err != nil {
 		return "", err
 	}
 	u.starting()
@@ -198,7 +198,7 @@ func sendFlashforgeAPI(ctx context.Context, u *upload, name string) (string, err
 		req.Header.Set(k, v)
 	}
 	if u.start {
-		if err := u.validateStart(); err != nil {
+		if err := u.validateStart(false); err != nil {
 			return "", err
 		}
 		u.starting()

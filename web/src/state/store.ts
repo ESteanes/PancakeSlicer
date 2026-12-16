@@ -368,9 +368,12 @@ export function setState(patch: Partial<State> | ((s: State) => Partial<State>))
   let next = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
   if (next.slotSpools === state.slotSpools && (next.printer !== state.printer || next.records !== state.records || next.project !== state.project)) {
     const before = stripOf(state), after = stripOf(next);
+    const settling = next.printer === state.printer && next.project === state.project && (!before.ids.length || !after.ids.length);
     const oldIndex = (id: string | undefined, i: number) => next.printer === state.printer && next.project === state.project && id !== undefined && after.filaments[i] === before.filaments[before.ids.indexOf(id)] ? before.ids.indexOf(id) : -1;
-    next.slotSpools = after.ids.map((id, i) => state.slotSpools[oldIndex(id, i)] ?? null);
-    next.slotSpoolProperties = after.ids.map((id, i) => state.slotSpoolProperties[oldIndex(id, i)] ?? null);
+    if (!settling) {
+      next.slotSpools = after.ids.map((id, i) => state.slotSpools[oldIndex(id, i)] ?? null);
+      next.slotSpoolProperties = after.ids.map((id, i) => state.slotSpoolProperties[oldIndex(id, i)] ?? null);
+    }
   }
 
   const selected = next.selected;

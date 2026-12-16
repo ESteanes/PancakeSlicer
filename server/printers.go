@@ -603,6 +603,8 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		Timelapse     bool     `json:"timelapse"`
 		VibrationCali *bool    `json:"vibration_cali"`
 		Override      []string `json:"override"`
+		SpoolConfirm  string   `json:"spool_confirm"`
+		Spools        []string `json:"requested_spools"`
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 	if err != nil {
@@ -611,6 +613,11 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.Unmarshal(raw, &body) != nil || body.Printer == "" {
 		fail(w, 400, "expected_printer_printer_setup")
+		return
+	}
+	requested, ok := requestedSpools(body.Spools)
+	if !ok {
+		fail(w, 400, "requested_spools_invalid")
 		return
 	}
 	p := s.sends.printer(body.Printer)
@@ -686,6 +693,35 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		}
 		amsMapping, amsMapping2 = v0, v1
 	}
+	project, version := s.workspace.versionOfJob(j.ID)
+	var acceptedSpools *spoolCheck
+	release := func() {}
+	if start {
+		lib, err := s.libraryDocument()
+		if err != nil {
+			libraryFailure(w, 503, "library_unavailable", "Printer profiles couldn’t be read, so loaded spools couldn’t be checked.", "retry_storage", 0)
+			return
+		}
+		s.workspace.mu.Lock()
+		var once sync.Once
+		release = func() { once.Do(s.workspace.mu.Unlock) }
+		defer release()
+		d, err := s.workspace.read()
+		if err != nil {
+			workspaceFailure(w, storageStatus(err), "workspace_unavailable", "Saved spools couldn’t be read ("+storageCause(err)+"), so loaded spools couldn’t be checked.", "retry_storage", 0)
+			return
+		}
+		plan := s.checkPrintSpools(d, j, p, lib, requested)
+		if !plan.Ready && body.SpoolConfirm != plan.Confirm {
+			message := "Loaded spools don’t match this print. Review them and confirm to print anyway."
+			if body.SpoolConfirm != "" {
+				message = "Loaded spools changed after you confirmed. Review them and confirm again."
+			}
+			writeJSON(w, 409, map[string]any{"code": "spool_confirmation_required", "error": message, "recovery": "confirm_spools", "spools": plan})
+			return
+		}
+		acceptedSpools = &plan
+	}
 	client := s.clientIP(r)
 	if ok, retry := s.sends.allow(client); !ok {
 		w.Header().Set("Retry-After", fmt.Sprint(min(retry, 86400)))
@@ -702,36 +738,6 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		f.Close()
 		fail(w, 500, "couldnt_read_exported_print")
 		return
-	}
-	var acceptedSpools *spoolCheck
-	project, version := s.workspace.versionOfJob(j.ID)
-	if start {
-		lib, err := s.libraryDocument()
-		if err != nil {
-			f.Close()
-			spoolUsageError(w, err)
-			return
-		}
-		s.workspace.mu.Lock()
-		defer s.workspace.mu.Unlock()
-		d, err := s.workspace.read()
-		if err != nil {
-			f.Close()
-			spoolUsageError(w, err)
-			return
-		}
-		plan, err := s.checkPrintSpools(d, j, p, lib)
-		if err != nil {
-			f.Close()
-			workspaceFailure(w, 409, "spool_requirements_unavailable", err.Error(), "review_spool", 0)
-			return
-		}
-		acceptedSpools = &plan
-		if !plan.Ready {
-			f.Close()
-			writeJSON(w, 409, map[string]any{"code": "spool_mismatch", "error": "Loaded spools do not match this print. Review the printer’s loaded spools.", "spools": plan})
-			return
-		}
 	}
 	m := s.sends
 	m.mu.Lock()
@@ -769,6 +775,7 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	m.busy[p.Printer] = true
 	m.live[p.Printer] = j
 	m.mu.Unlock()
+	release()
 	m.history.record(view)
 	m.hub.changed()
 	audit(map[string]any{"event": "send_accepted", "job_id": j.ID, "printer": p.Printer, "kind": p.Kind, "client": client, "start_print": start, "bytes": st.Size()})
@@ -843,9 +850,6 @@ func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j 
 		}
 	}
 	if err == nil {
-		err = u.validateStart()
-	}
-	if err == nil {
 		switch p.Kind {
 		case "bambu-lan":
 			message, err = sendBambu(ctx, u)
@@ -914,7 +918,7 @@ func sendFailure(err error) (string, string) {
 	switch {
 	case errors.As(err, &conn):
 		reason = map[string]string{"access_code": "credentials", "developer_mode": "developer_mode", "refused": "refused", "busy": "busy",
-			"storage": "storage", "timeout": "timeout", "spool_mismatch": "spool_mismatch"}[conn.stage]
+			"storage": "storage", "timeout": "timeout", "spool_mismatch": "spool_mismatch", "spool_check": "spool_check"}[conn.stage]
 	case errors.As(err, &ftp) && (ftp.code == 452 || ftp.code == 552):
 		reason = "storage"
 	case errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err):
@@ -1012,11 +1016,21 @@ func lastClause(err error) string {
 	return text
 }
 
-func (u *upload) validateStart() error {
-	if u.start && u.checkSpools != nil {
-		if err := u.checkSpools(); err != nil {
-			return &connError{"spool_mismatch", err.Error()}
-		}
+func (u *upload) validateStart(uploaded bool) error {
+	if !u.start || u.checkSpools == nil {
+		return nil
 	}
-	return nil
+	err := u.checkSpools()
+	if err == nil {
+		return nil
+	}
+	stage := "spool_mismatch"
+	var unavailable *spoolCheckUnavailable
+	if errors.As(err, &unavailable) {
+		stage = "spool_check"
+	}
+	if uploaded {
+		return &connError{stage, u.placed() + ", but didn’t start it. " + err.Error()}
+	}
+	return &connError{stage, "Didn’t send " + u.filename + " to " + u.printer.Name + ". " + err.Error()}
 }

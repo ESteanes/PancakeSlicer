@@ -989,16 +989,18 @@ func (st *workspaceStore) putValue(w http.ResponseWriter, r *http.Request, kind 
 				return
 			}
 			if kind == "filament-inventory" {
-				if err := st.keepActiveSpoolProperties(d, in.Document); err != nil {
-					workspaceFailure(w, 409, "spool_printer_busy", err.Error(), "wait_printer", v.Revision)
-					return
+				failure := st.keepActiveSpoolProperties(d, lib, in.Document)
+				if failure == nil {
+					failure = keepLoadedSpools(d, lib, in.Document)
 				}
-				if failure := keepLoadedSpools(d, lib, in.Document); failure != nil {
+				if failure != nil {
 					recovery := "unload_spool"
 					if failure.status >= 500 {
 						recovery = "export_and_repair"
 					} else if failure.code == "invalid_inventory" {
 						recovery = "correct_inventory"
+					} else if failure.code == "spool_printer_busy" {
+						recovery = "wait_printer"
 					}
 					workspaceFailure(w, failure.status, failure.code, failure.message, recovery, v.Revision)
 					return
