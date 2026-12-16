@@ -1,0 +1,25 @@
+# docker build -f deploy/Dockerfile.dev --build-arg REVISION=$(git rev-parse HEAD) -t pancakeslicer:spool-test .
+# docker run --rm -p 6868:6868 -v pancakeslicer-spool-test:/data pancakeslicer:spool-test
+ARG BASE=zimengxiong/pancakeslicer:latest
+
+FROM --platform=$BUILDPLATFORM node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS web
+WORKDIR /src
+COPY web/package.json web/package-lock.json web/
+RUN npm ci --prefix web --no-audit --no-fund
+COPY web web
+COPY server server
+COPY engine/resources engine/resources
+RUN npm run build --prefix web
+
+FROM --platform=$BUILDPLATFORM golang:1.27.2-trixie@sha256:47667934874913a449b96faa7ef4777fa285d9ec29126ee80ed61c45b7cccf0e AS go
+ARG TARGETARCH
+ARG REVISION=dev
+WORKDIR /src/server
+COPY server/ ./
+RUN CGO_ENABLED=0 GOARCH=$TARGETARCH GOTOOLCHAIN=local go build -trimpath -mod=vendor \
+      -ldflags "-s -w -X main.buildRevision=$REVISION -X main.buildImage=pancakeslicer:dev" \
+      -o /out/orca-webapp-server .
+
+FROM ${BASE}
+COPY --from=web /src/web/dist/ /app/web/
+COPY --from=go /out/orca-webapp-server /app/engine/orca-webapp-server
