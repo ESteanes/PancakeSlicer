@@ -27,6 +27,7 @@ type spoolMovementBatch struct {
 	At       int64           `json:"at"`
 	Sequence uint64          `json:"sequence"`
 	Changes  []spoolMovement `json:"changes"`
+	Missing  []spoolMovement `json:"missing,omitempty"`
 }
 
 type savedSpoolMovement struct {
@@ -52,6 +53,10 @@ func readSpoolMovements(d *workspaceData) (map[string]savedSpoolMovement, error)
 }
 
 func changeSpoolBalances(d *workspaceData, id, digest string, revision *uint64, kind, note string, quantities map[string]float64) (spoolMovementBatch, workspaceValue, error) {
+	return changeSpoolBalancesNoting(d, id, digest, revision, kind, note, quantities, nil)
+}
+
+func changeSpoolBalancesNoting(d *workspaceData, id, digest string, revision *uint64, kind, note string, quantities map[string]float64, missing []spoolMovement) (spoolMovementBatch, workspaceValue, error) {
 	value := d.Values["filament-inventory"]
 	rows, err := readSpoolMovements(d)
 	if err != nil {
@@ -74,7 +79,7 @@ func changeSpoolBalances(d *workspaceData, id, digest string, revision *uint64, 
 	if err != nil || json.Unmarshal(raw, &inventory) != nil {
 		return spoolMovementBatch{}, value, &spoolUsageFailure{500, "inventory_unreadable", "Saved spool inventory could not be read."}
 	}
-	batch := spoolMovementBatch{ID: id, Kind: kind, Note: note, At: time.Now().UnixMilli(), Sequence: d.Values["spool-usage"].Revision + 1, Changes: []spoolMovement{}}
+	batch := spoolMovementBatch{ID: id, Kind: kind, Note: note, At: time.Now().UnixMilli(), Sequence: d.Values["spool-usage"].Revision + 1, Changes: []spoolMovement{}, Missing: missing}
 	for _, spool := range inventory.Spools {
 		quantity, ok := quantities[spool.ID]
 		if !ok {

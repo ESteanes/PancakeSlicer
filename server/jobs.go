@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -420,6 +421,8 @@ type JobManager struct {
 	rejects       [200]uint64
 	responseBytes uint64
 	downloadBytes uint64
+	keepSlices    atomic.Bool
+	sliceRefs     atomic.Pointer[func() (map[string]bool, error)]
 }
 
 var jobIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -585,7 +588,7 @@ func (m *JobManager) Remove(j *Job) error {
 
 func (m *JobManager) removeLocked(j *Job) error {
 	if err := m.keepFilamentSlice(j); err != nil {
-		return err
+		log.Printf("job %s filament estimates: %v", j.ID, err)
 	}
 	if err := os.RemoveAll(j.Dir); err != nil {
 		return err
@@ -650,11 +653,16 @@ func (m *JobManager) reap() {
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	var pruned time.Time
 	for {
 		select {
 		case <-m.stop:
 			return
 		case now := <-t.C:
+			if now.Sub(pruned) >= time.Hour {
+				m.pruneFilamentSlices(now)
+				pruned = now
+			}
 			m.mu.Lock()
 			if err := m.quotaLocked(); err != nil {
 				log.Printf("job quota: %v", err)

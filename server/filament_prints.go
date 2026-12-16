@@ -18,9 +18,10 @@ type filamentAssignment struct {
 	SpoolID string `json:"spoolId"`
 }
 type filamentPrintUsage struct {
-	SpoolID string  `json:"spoolId"`
-	Name    string  `json:"name"`
-	Grams   float64 `json:"grams"`
+	SpoolID   string  `json:"spoolId"`
+	Name      string  `json:"name"`
+	Grams     float64 `json:"grams"`
+	Shortfall float64 `json:"shortfallGrams,omitempty"`
 }
 type filamentPrintRecord struct {
 	ID      string               `json:"id"`
@@ -28,24 +29,28 @@ type filamentPrintRecord struct {
 	SliceID string               `json:"sliceId,omitempty"`
 	Name    string               `json:"name"`
 	At      int64                `json:"at"`
+	Outcome string               `json:"outcome,omitempty"`
 	Usage   []filamentPrintUsage `json:"usage"`
+	Missing []filamentPrintUsage `json:"missing,omitempty"`
 	Digest  string               `json:"digest"`
 }
 type filamentPrintLedger struct {
 	Prints map[string]filamentPrintRecord `json:"prints"`
 }
 
+func manualPrintKey(id string) string { return "manual." + id }
+
 func readFilamentPrintLedger(d *workspaceData) (filamentPrintLedger, error) {
 	ledger := filamentPrintLedger{Prints: map[string]filamentPrintRecord{}}
 	if raw := d.Values["filament-prints"].Document; raw != nil {
 		if json.Unmarshal(raw, &ledger) != nil || ledger.Prints == nil {
-			return ledger, errors.New("Print history could not be read. Keep the current inventory and retry.")
+			return ledger, &spoolUsageFailure{500, "print_history_unreadable", "Print history could not be read. Keep the current inventory and retry."}
 		}
 	}
 	return ledger, nil
 }
 
-func recordSpoolPrint(d *workspaceData, id, digest, job, slice, name string, revision *uint64, quantities map[string]float64) (filamentPrintRecord, workspaceValue, error) {
+func recordSpoolPrint(d *workspaceData, id, digest, job, slice, name string, revision *uint64, usage []filamentPrintUsage, outcome string, allowMissing bool) (filamentPrintRecord, workspaceValue, error) {
 	value := d.Values["filament-inventory"]
 	ledger, err := readFilamentPrintLedger(d)
 	if err != nil {
@@ -57,16 +62,65 @@ func recordSpoolPrint(d *workspaceData, id, digest, job, slice, name string, rev
 		}
 		return prior, value, nil
 	}
-	for spool, grams := range quantities {
-		quantities[spool] = math.Ceil(grams*1000) / 1000
+	known := map[string]bool{}
+	if value.Document != nil {
+		var inventory filamentInventory
+		raw, err := filamentInventoryDocument(value.Document)
+		if err != nil || json.Unmarshal(raw, &inventory) != nil {
+			return filamentPrintRecord{}, value, &spoolUsageFailure{500, "inventory_unreadable", "Saved spool inventory could not be read."}
+		}
+		for _, spool := range inventory.Spools {
+			known[spool.ID] = true
+		}
 	}
-	batch, value, err := changeSpoolBalances(d, "print."+id, digest, revision, "print", name, quantities)
-	if err != nil {
-		return filamentPrintRecord{}, value, err
+	quantities, names, order := map[string]float64{}, map[string]string{}, []string{}
+	for _, row := range usage {
+		if _, seen := quantities[row.SpoolID]; !seen {
+			order = append(order, row.SpoolID)
+		}
+		quantities[row.SpoolID] += row.Grams
+		if names[row.SpoolID] == "" {
+			names[row.SpoolID] = row.Name
+		}
 	}
-	row := filamentPrintRecord{ID: id, JobID: job, SliceID: slice, Name: name, At: time.Now().UnixMilli(), Usage: []filamentPrintUsage{}, Digest: digest}
-	for _, change := range batch.Changes {
-		row.Usage = append(row.Usage, filamentPrintUsage{change.SpoolID, change.Name, quantities[change.SpoolID]})
+	sort.Strings(order)
+	present := map[string]float64{}
+	row := filamentPrintRecord{ID: id, JobID: job, SliceID: slice, Name: name, At: time.Now().UnixMilli(), Outcome: outcome, Usage: []filamentPrintUsage{}, Digest: digest}
+	missing := []spoolMovement{}
+	for _, spool := range order {
+		grams := math.Ceil(quantities[spool]*1000) / 1000
+		if !known[spool] {
+			if !allowMissing {
+				return filamentPrintRecord{}, value, &spoolUsageFailure{409, "inventory_spool_missing", "A selected spool no longer exists. Reload inventory."}
+			}
+			if grams > 0 {
+				label := names[spool]
+				if label == "" {
+					label = "Deleted spool"
+				}
+				row.Missing = append(row.Missing, filamentPrintUsage{SpoolID: spool, Name: label, Grams: grams})
+				missing = append(missing, spoolMovement{SpoolID: spool, Name: label, Requested: grams})
+			}
+			continue
+		}
+		if grams > 0 {
+			present[spool] = grams
+		}
+	}
+	if len(present) > 0 {
+		if len(missing) == 0 {
+			missing = nil
+		}
+		batch, next, err := changeSpoolBalancesNoting(d, "print."+id, digest, revision, "print", name, present, missing)
+		if err != nil {
+			return filamentPrintRecord{}, next, err
+		}
+		value = next
+		for _, change := range batch.Changes {
+			row.Usage = append(row.Usage, filamentPrintUsage{SpoolID: change.SpoolID, Name: change.Name, Grams: present[change.SpoolID], Shortfall: change.Shortfall})
+		}
+	} else if revision != nil && value.Revision != *revision {
+		return filamentPrintRecord{}, value, &spoolUsageFailure{409, "revision_conflict", "Inventory changed. Review the latest balance and save again."}
 	}
 	ledger.Prints[id] = row
 	raw, _ := json.Marshal(ledger)
@@ -85,7 +139,7 @@ func (s *Server) filamentPrintRoutes(mux *http.ServeMux) {
 			job := r.URL.Query().Get("jobId")
 			identity := job
 			if job != "" {
-				if slice, err := s.filamentSlice(d, job); err == nil {
+				if slice, err := s.filamentSlice(d, job, false); err == nil {
 					identity = slice.ID
 				} else if !errors.Is(err, os.ErrNotExist) {
 					spoolUsageError(w, err)
@@ -136,6 +190,7 @@ func (s *Server) recordFilamentPrint(w http.ResponseWriter, r *http.Request) {
 		assignments[assignment.Slot] = assignment.SpoolID
 	}
 	digest := workspaceDigest([]any{in.JobID, in.Name, assignments})
+	key := manualPrintKey(in.PrintID)
 	s.workspace.locked(w, func(d *workspaceData) {
 		ledger, err := readFilamentPrintLedger(d)
 		if err != nil {
@@ -146,7 +201,7 @@ func (s *Server) recordFilamentPrint(w http.ResponseWriter, r *http.Request) {
 		respond := func(row filamentPrintRecord) {
 			writeJSON(w, 200, map[string]any{"print": row, "revision": value.Revision, "document": value.Document})
 		}
-		if prior, exists := ledger.Prints[in.PrintID]; exists {
+		if prior, exists := ledger.Prints[key]; exists {
 			if prior.Digest != digest {
 				spoolUsageError(w, &spoolUsageFailure{409, "inventory_print_conflict", "This print was already recorded with different spool assignments."})
 				return
@@ -154,7 +209,7 @@ func (s *Server) recordFilamentPrint(w http.ResponseWriter, r *http.Request) {
 			respond(prior)
 			return
 		}
-		slice, err := s.filamentSlice(d, in.JobID)
+		slice, err := s.filamentSlice(d, in.JobID, true)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, errInvalidFilamentSlice) {
 				workspaceFailure(w, 410, "inventory_slice_unavailable", "Open the saved slice or slice the plate again before recording this print.", "open_saved_slice", value.Revision)
@@ -163,53 +218,63 @@ func (s *Server) recordFilamentPrint(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		if pending, err := s.unrecordedSpoolPrint(d, slice.ID, ledger); err != nil {
+		if blocking, err := s.blockingSpoolPrints(d, slice.ID, ledger); err != nil {
 			spoolUsageError(w, err)
 			return
-		} else if pending {
-			workspaceFailure(w, 409, "inventory_print_tracked", "This slice has a connected print awaiting usage recording. Confirm or retry it in the printer’s print history before recording another copy.", "open_printer_history", value.Revision)
+		} else if len(blocking) > 0 {
+			failure := workspaceError("inventory_print_tracked", "This slice has a connected print whose filament use isn’t recorded yet. Resolve it before recording another copy.", "resolve_tracked_print", value.Revision)
+			failure["prints"] = blocking
+			writeJSON(w, 409, failure)
 			return
 		}
 		var inventory filamentInventory
+		if value.Document == nil {
+			spoolUsageErrorAt(w, &spoolUsageFailure{409, "inventory_spool_missing", "A selected spool no longer exists. Reload inventory."}, value.Revision)
+			return
+		}
 		raw, err := filamentInventoryDocument(value.Document)
 		if err != nil || json.Unmarshal(raw, &inventory) != nil {
-			spoolUsageError(w, errors.New("Spool inventory could not be read."))
+			spoolUsageErrorAt(w, &spoolUsageFailure{500, "inventory_unreadable", "Saved spool inventory could not be read."}, value.Revision)
 			return
 		}
 		byID := map[string]filamentSpool{}
 		for _, spool := range inventory.Spools {
 			byID[spool.ID] = spool
 		}
-		quantities := map[string]float64{}
-		for _, usage := range slice.Usage {
-			id := assignments[usage.Slot]
+		usage := []filamentPrintUsage{}
+		for _, estimate := range slice.Usage {
+			id := assignments[estimate.Slot]
 			if id == "" {
 				workspaceFailure(w, 400, "invalid_inventory_print", "Choose a spool for every filament used by the slice.", "review_print", value.Revision)
 				return
 			}
-			if len(slice.Requirements) > usage.Slot {
-				expected := slice.Requirements[usage.Slot]
-				spool, exists := byID[id]
-				if !exists || spool.Filament == nil || !strings.EqualFold(strings.TrimSpace(spool.Filament.Material), strings.TrimSpace(expected.Material)) || normalizedSpoolColour(spool.Filament.Colour) != normalizedSpoolColour(expected.Colour) || spool.Filament.ProfileID != "" && spool.Filament.ProfileID != expected.ProfileID {
-					workspaceFailure(w, 409, "invalid_inventory_print", fmt.Sprintf("The spool for filament %d does not match the saved slice’s material, colour and profile.", usage.Slot+1), "review_print", value.Revision)
+			spool, exists := byID[id]
+			if !exists {
+				spoolUsageErrorAt(w, &spoolUsageFailure{409, "inventory_spool_missing", "A selected spool no longer exists. Reload inventory."}, value.Revision)
+				return
+			}
+			if len(slice.Requirements) > estimate.Slot {
+				expected := slice.Requirements[estimate.Slot]
+				if spool.Filament == nil || !strings.EqualFold(strings.TrimSpace(spool.Filament.Material), strings.TrimSpace(expected.Material)) || normalizedSpoolColour(spool.Filament.Colour) != normalizedSpoolColour(expected.Colour) || spool.Filament.ProfileID != "" && spool.Filament.ProfileID != expected.ProfileID {
+					workspaceFailure(w, 409, "invalid_inventory_print", fmt.Sprintf("The spool for filament %d does not match the saved slice’s material, colour and profile.", estimate.Slot+1), "review_print", value.Revision)
 					return
 				}
 			}
-			quantities[id] += usage.Grams
-			delete(assignments, usage.Slot)
+			usage = append(usage, filamentPrintUsage{SpoolID: id, Name: spool.Name, Grams: estimate.Grams})
+			delete(assignments, estimate.Slot)
 		}
 		if len(assignments) != 0 {
 			workspaceFailure(w, 400, "invalid_inventory_print", "Spool assignments must match the slice’s used filaments.", "review_print", value.Revision)
 			return
 		}
-		row, next, err := recordSpoolPrint(d, in.PrintID, digest, in.JobID, slice.ID, in.Name, in.ExpectedRevision, quantities)
+		row, next, err := recordSpoolPrint(d, key, digest, in.JobID, slice.ID, in.Name, in.ExpectedRevision, usage, "completed", false)
 		if err != nil {
-			spoolUsageError(w, err)
+			spoolUsageErrorAt(w, err, next.Revision)
 			return
 		}
 		value = next
 		if err = s.workspace.save(d); err != nil {
-			workspaceFailure(w, storageStatus(err), "workspace_write_failed", "Print usage could not be saved. Retry the same print recording.", "retry_same_operation", value.Revision)
+			workspaceFailure(w, storageStatus(err), "workspace_write_failed", "Print usage could not be saved ("+storageCause(err)+"). Retry the same print recording.", "retry_same_operation", value.Revision)
 			return
 		}
 		respond(row)

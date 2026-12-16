@@ -631,7 +631,7 @@ func (m *JobManager) Rehydrate(client string, request JobRequest, src string, re
 		}
 	}
 	if err := m.keepFilamentSlice(j); err != nil {
-		return nil, errors.Join(err, os.RemoveAll(dir))
+		log.Printf("job %s filament estimates: %v", j.ID, err)
 	}
 	m.mu.Lock()
 	m.jobs[id] = j

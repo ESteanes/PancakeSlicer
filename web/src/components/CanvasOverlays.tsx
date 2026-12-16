@@ -23,6 +23,7 @@ import { Caret } from './Caret';
 import { canPerformCut, cutBlocked, initialCut, setCut, toggleCut } from '../plater/cut';
 import { closeSlantPlane, commitSlant, resetSlantAuto, setSlant } from '../plater/slant';
 import { InTopLayer } from './Modal';
+import { useHasSpools } from '../filament-inventory/store';
 import { useTier } from '../breakpoints';
 import { SliceFailed } from './Notices';
 import { bareName } from '../engine-warnings';
@@ -206,6 +207,7 @@ const TRANSIENT_MS = 8000;
 
 export function SliceNotification() {
   const notice = useSyncExternalStore(subscribeAccess, accessSnapshot);
+  const hasSpools = useHasSpools();
   const plateIndex = useStore((s) => s.plateIndex);
   const job = useStore((s) => s.job);
   const outside = useStore(outsideVolumeWarning);
@@ -292,7 +294,7 @@ export function SliceNotification() {
         {close(exported)}
         <div className="notif-title">Exported successfully</div>
         <div className="notif-body">{job.exported}{'\n'}{fileUse(machine)}</div>
-        <div className="notif-body">After printing, record filament usage in <button type="button" className="notif-link" onClick={() => setState({ appDialog: 'inventory' })}>Filament inventory</button>.</div>
+        {hasSpools && <div className="notif-body">After printing, <button type="button" className="notif-link" onClick={() => setState({ appDialog: 'recordPrint' })}>record its filament use</button>.</div>}
       </div>
     ),
     noteKey && !expired.has(noteKey) && !closed.has(noteKey) && (

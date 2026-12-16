@@ -251,41 +251,59 @@ async function handle(request: Request): Promise<Response> {
     return json({ usage: visible(usage), ...s.inventory });
   }
   if (path === 'filament-inventory/prints') {
-    if (method === 'GET') return json(Object.values(s.inventoryPrints ?? {}).filter(row => !url.searchParams.get('jobId') || row.jobId === url.searchParams.get('jobId')).sort((a, b) => b.at - a.at));
+    const failure = (status: number, code: string, error: string, recovery: string, revision = 0) => json({ error, name: code === 'revision_conflict' ? 'ProjectConflictError' : 'WorkspaceError', code, recovery, revision }, status);
+    if (method === 'GET') {
+      const jobId = url.searchParams.get('jobId');
+      const identity = jobId === SAMPLE_JOB ? String((await sampleStatus()).slice_id ?? SAMPLE_JOB) : jobId;
+      return json(Object.values(s.inventoryPrints ?? {}).filter(row => !jobId || row.jobId === jobId || (row.sliceId ?? row.jobId) === identity).sort((a, b) => b.at - a.at));
+    }
     if (method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
     const input = await body(request), assignments = input.assignments as SpoolAssignment[];
-    const id = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9._-]{1,200}$/.test(value) && value !== '.' && value !== '..';
-    if (!id(input.printId) || !id(input.jobId) || typeof input.name !== 'string' || !input.name.trim() || input.name.length > 200 || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0
-      || !Array.isArray(assignments) || !assignments.length || assignments.length > 256 || assignments.some(row => !row || !Number.isInteger(row.slot) || row.slot < 0 || row.slot > 255 || !id(row.spoolId)) || new Set(assignments.map(row => row.slot)).size !== assignments.length)
-      return json({ error: 'A slice job, name, inventory revision and spool assignments are required.', code: 'invalid_inventory_print' }, 400);
+    const inventory = s.inventory ?? { revision: 0, document: null };
+    if (!validId(input.printId) || !validId(input.jobId) || typeof input.name !== 'string' || !input.name.trim() || input.name.length > 200 || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0
+      || !Array.isArray(assignments) || !assignments.length || assignments.length > 256 || assignments.some(row => !row || !Number.isInteger(row.slot) || row.slot < 0 || row.slot > 255 || !validId(row.spoolId)) || new Set(assignments.map(row => row.slot)).size !== assignments.length)
+      return failure(400, 'invalid_inventory_print', 'Provide a print ID, slice, name, inventory revision and spool assignments.', 'review_print');
+    const key = `manual.${input.printId}`;
     const digest = JSON.stringify([input.jobId, input.name, [...assignments].sort((a, b) => a.slot - b.slot)]);
     const replay = () => {
-      const prior = s.inventoryPrints?.[input.printId];
-      return prior ? prior.digest === digest ? json({ print: prior, ...s.inventory }) : json({ error: 'This print was already recorded with different spool assignments.', code: 'inventory_print_conflict' }, 409) : null;
+      const prior = s.inventoryPrints?.[key];
+      return prior ? prior.digest === digest ? json({ print: prior, ...(s.inventory ?? inventory) }) : failure(409, 'inventory_print_conflict', 'This print was already recorded with different spool assignments.', 'review_spool', inventory.revision) : null;
     };
     const first = replay(); if (first) return first;
-    if (input.jobId !== SAMPLE_JOB) return json({ error: 'This slice is no longer available. Slice the plate again.', code: 'inventory_slice_unavailable' }, 410);
-    const result = await sampleStatus(), usage = sliceFilamentUsage(result.record);
+    const result = input.jobId === SAMPLE_JOB ? await sampleStatus() : null, usage = result?.state === 'done' ? sliceFilamentUsage(result.record) : null;
+    if (!result || !usage) return failure(410, 'inventory_slice_unavailable', 'Open the saved slice or slice the plate again before recording this print.', 'open_saved_slice', inventory.revision);
     const again = replay(); if (again) return again;
-    const inventory = s.inventory ?? { revision: 0, document: { spools: [] } };
-    if (input.expectedRevision !== inventory.revision) return json({ error: 'Inventory changed. Reload and review the remaining weights.', code: 'revision_conflict', revision: inventory.revision }, 409);
-    if (result.state !== 'done' || !usage || usage.length !== assignments.length || usage.some(row => !assignments.some(assignment => assignment.slot === row.slot)))
-      return json({ error: 'Spool assignments must match the filaments used by a completed slice.', code: 'invalid_inventory_print' }, 400);
-    const totals = spoolUsage(usage, assignments), spools: Spool[] = inventory.document.spools.map(migrateSpool);
-    const deductions: PrintRecord['usage'] = [], changes: Row[] = [];
-    for (const [spoolId, weight] of totals) {
+    if (!inventory.document) return failure(409, 'inventory_spool_missing', 'A selected spool no longer exists. Reload inventory.', 'reload_and_reapply', inventory.revision);
+    const colour = (value: unknown) => { const text = String(value ?? '').trim().replace(/^#/, '').slice(0, 8); const hex = text.length === 8 ? text.slice(0, 6) : text; return /^[0-9a-f]{6}$/i.test(hex) ? `#${hex.toUpperCase()}` : ''; };
+    const requirements: { material?: string; colour?: string; profileId?: string }[] = Array.isArray(result.request?.spoolRequirements) ? result.request.spoolRequirements : [];
+    const spools: Spool[] = structuredClone(inventory.document.spools ?? []);
+    for (const row of usage) {
+      const spoolId = assignments.find(assignment => assignment.slot === row.slot)?.spoolId;
+      if (!spoolId) return failure(400, 'invalid_inventory_print', 'Choose a spool for every filament used by the slice.', 'review_print', inventory.revision);
       const spool = spools.find(item => item.id === spoolId);
-      if (!spool) return json({ error: 'A selected spool was deleted. Choose another spool.', code: 'inventory_spool_missing' }, 409);
-      if (weight > spool.remainingGrams) return json({ error: `Not enough filament remains on ${spool.name}.`, code: 'insufficient_filament' }, 409);
-      const beforeGrams = spool.remainingGrams;
-      spool.remainingGrams = Math.round((spool.remainingGrams - weight) * 1000000) / 1000000;
-      deductions.push({ spoolId, name: spool.name, grams: weight });
-      changes.push({ spoolId, name: spool.name, beforeGrams, afterGrams: spool.remainingGrams });
+      if (!spool) return failure(409, 'inventory_spool_missing', 'A selected spool no longer exists. Reload inventory.', 'reload_and_reapply', inventory.revision);
+      const expected = requirements[row.slot];
+      if (expected && (!spool.filament || spool.filament.material.trim().toUpperCase() !== String(expected.material ?? '').trim().toUpperCase() || colour(spool.filament.colour) !== colour(expected.colour) || !!spool.filament.profileId && spool.filament.profileId !== expected.profileId))
+        return failure(409, 'invalid_inventory_print', `The spool for filament ${row.slot + 1} does not match the saved slice’s material, colour and profile.`, 'review_print', inventory.revision);
     }
-    const record = { id: input.printId, jobId: input.jobId, name: input.name, at: Date.now(), usage: deductions, digest };
+    if (usage.length !== assignments.length) return failure(400, 'invalid_inventory_print', 'Spool assignments must match the slice’s used filaments.', 'review_print', inventory.revision);
+    if (input.expectedRevision !== inventory.revision) return failure(409, 'revision_conflict', 'Inventory changed. Review the latest balance and save again.', 'reload_and_reapply', inventory.revision);
+    const totals = spoolUsage(usage, assignments), deductions: PrintRecord['usage'] = [], changes: Row[] = [];
+    for (const spool of spools) {
+      const weight = totals.get(spool.id);
+      if (weight === undefined) continue;
+      const change: Row = { spoolId: spool.id, name: spool.name, beforeGrams: spool.remainingGrams, afterGrams: Math.round((spool.remainingGrams - weight) * 1000000) / 1000000, requestedGrams: weight };
+      if (change.afterGrams < 0) { change.shortfallGrams = Math.round(-change.afterGrams * 1000000) / 1000000; change.afterGrams = 0; }
+      spool.remainingGrams = change.afterGrams;
+      deductions.push({ spoolId: spool.id, name: spool.name, grams: weight, ...(change.shortfallGrams ? { shortfallGrams: change.shortfallGrams } : {}) });
+      changes.push(change);
+    }
+    const sliceId = String(result.slice_id ?? SAMPLE_JOB);
+    const record = { id: key, jobId: input.jobId, sliceId, name: input.name, at: Date.now(), outcome: 'completed' as const, usage: deductions, digest };
+    const sequence = Math.max(0, ...Object.values(s.spoolUsage ?? {}).map(row => row.sequence ?? 0)) + 1;
     s.inventory = { revision: inventory.revision + 1, document: { spools } };
-    s.spoolUsage ??= {}; s.spoolUsage[`print.${input.printId}`] = { id: `print.${input.printId}`, kind: 'print', note: input.name, at: record.at, changes, digest };
-    s.inventoryPrints ??= {}; s.inventoryPrints[input.printId] = record;
+    s.spoolUsage ??= {}; s.spoolUsage[`print.${key}`] = { id: `print.${key}`, kind: 'print', note: input.name, at: record.at, sequence, changes, digest };
+    s.inventoryPrints ??= {}; s.inventoryPrints[key] = record;
     save(s);
     return json({ print: record, ...s.inventory });
   }

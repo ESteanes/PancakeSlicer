@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { appUrl } from '../app-url';
 import { projectId } from '../persist/identity';
 import { jsonWrite, serviceJson } from '../persist/service';
@@ -27,6 +27,11 @@ const publish = (patch: Partial<Snapshot>) => { current = { ...current, ...patch
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const useInventory = () => useSyncExternalStore(subscribe, () => current);
 export const inventorySnapshot = () => current;
+export function useHasSpools() {
+  const snapshot = useInventory();
+  useEffect(() => { if (!current.loaded && !current.pending && !busy) void loadInventory(); }, []);
+  return snapshot.loaded && snapshot.document.spools.length > 0;
+}
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function readInventory(value: unknown): { revision: number; document: Inventory } {

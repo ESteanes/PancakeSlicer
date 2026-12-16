@@ -3,7 +3,7 @@ import { mutation, responseError } from '../api/access';
 import { getState, subscribeStore } from '../state/store';
 import { assertNever, createMachine, useMachine } from './fsm';
 import { readRecovery, rememberRecovery } from './recovery';
-export type Transfer = { spoolTracking?: boolean; id: string; job: string; printer: string; name: string; kind: string; start: boolean; filename: string;
+export type Transfer = { spool_tracking?: boolean; running?: boolean; id: string; job: string; printer: string; name: string; kind: string; start: boolean; filename: string;
   state: 'uploading' | 'starting' | 'done' | 'failed' | 'cancelled'; sent: number; total: number; message?: string; error?: string;
   outcome?: 'uploaded' | 'printing' | 'unconfirmed' | 'failed';
   reason?: string; recovery?: string; started: string; finished?: string;

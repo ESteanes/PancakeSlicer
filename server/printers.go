@@ -351,7 +351,7 @@ func (p *PrinterConfig) trust(mode string, fp []byte) error {
 }
 
 type Transfer struct {
-	SpoolTracking bool             `json:"spoolTracking,omitempty"`
+	SpoolTracking bool             `json:"spool_tracking,omitempty"`
 	ID            string           `json:"id"`
 	Job           string           `json:"job"`
 	Printer       string           `json:"printer"`
@@ -697,6 +697,7 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	}
 	project, version := s.workspace.versionOfJob(j.ID)
 	var acceptedSpools *spoolCheck
+	var spoolData *workspaceData
 	release := func() {}
 	if start {
 		lib, err := s.libraryDocument()
@@ -722,7 +723,7 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 409, map[string]any{"code": "spool_confirmation_required", "error": message, "recovery": "confirm_spools", "spools": plan})
 			return
 		}
-		acceptedSpools = &plan
+		acceptedSpools, spoolData = &plan, d
 	}
 	client := s.clientIP(r)
 	if ok, retry := s.sends.allow(client); !ok {
@@ -740,6 +741,14 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		f.Close()
 		fail(w, 500, "couldnt_read_exported_print")
 		return
+	}
+	sendID, tracking := newSendID(), false
+	if acceptedSpools != nil {
+		if tracking, err = s.captureSpoolPrintPlan(spoolData, j, sendID, p, filename, acceptedSpools); err != nil {
+			f.Close()
+			workspaceFailure(w, storageStatus(err), "spool_print_save_failed", "The print’s spool assignments couldn’t be saved ("+storageCause(err)+"). Retry before sending.", "retry_storage", 0)
+			return
+		}
 	}
 	m := s.sends
 	m.mu.Lock()
@@ -768,21 +777,9 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	delete(m.cards, card)
 	base, stopTimeout := context.WithTimeoutCause(context.Background(), sendTimeout, errors.New("Oops! That upload ran past 30 minutes and gave up."))
 	ctx, cancel := context.WithCancelCause(base)
-	t := &Transfer{ID: newSendID(), Job: j.ID, Printer: p.Printer, Name: p.Name, Kind: p.Kind, Start: start, Filename: filename, State: TransferUploading,
-		Total: st.Size(), Started: time.Now().UTC(), sent: &atomic.Int64{}, cancel: cancel}
+	t := &Transfer{ID: sendID, Job: j.ID, Printer: p.Printer, Name: p.Name, Kind: p.Kind, Start: start, Filename: filename, State: TransferUploading,
+		Total: st.Size(), Started: time.Now().UTC(), sent: &atomic.Int64{}, cancel: cancel, SpoolTracking: tracking}
 	t.Project, t.Version = project, version
-	if acceptedSpools != nil {
-		if err := s.captureSpoolPrintPlan(j, t, acceptedSpools); err != nil {
-			j.mu.Unlock()
-			m.mu.Unlock()
-			stopTimeout()
-			cancel(err)
-			f.Close()
-			workspaceFailure(w, 503, "spool_print_save_failed", "The print’s spool assignments could not be saved. Retry before sending.", "retry_storage", 0)
-			return
-		}
-		t.SpoolTracking = true
-	}
 	j.send = t
 	view := *t
 	j.mu.Unlock()
@@ -921,9 +918,9 @@ func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j 
 	if current, ok := m.hub.current(p.Printer); ok {
 		m.history.confirmStarted(current)
 		m.history.recordEnd(current)
-		if m.accountSpoolPrints != nil {
-			m.accountSpoolPrints(p.Printer)
-		}
+	}
+	if view.SpoolTracking && m.accountSpoolPrints != nil {
+		m.accountSpoolPrints(p.Printer)
 	}
 	m.hub.changed()
 	audit(map[string]any{"event": "send_" + string(view.State), "job_id": j.ID, "printer": p.Printer, "kind": p.Kind, "client": client, "start_print": t.Start, "bytes": view.Sent, "on_card": u.onCard, "duration_ms": time.Since(began).Milliseconds(), "error": view.Error})

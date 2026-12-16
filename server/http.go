@@ -92,6 +92,16 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	s.filamentPrintRoutes(mux)
 	s.spoolWorkflowRoutes(mux)
 	s.sends.accountSpoolPrints = s.accountFinishedSpoolPrints
+	workspace.inventoryNote = jobs.keepSlices.Store
+	workspace.mu.Lock()
+	if d, err := workspace.read(); err == nil {
+		workspace.noteInventory(d)
+	} else {
+		log.Printf("filament estimates: %v", err)
+	}
+	workspace.mu.Unlock()
+	sliceRefs := s.filamentSliceReferences
+	jobs.sliceRefs.Store(&sliceRefs)
 	s.reconcileStoredConnections("startup")
 	s.accountFinishedSpoolPrints("")
 	s.versionRoutes(mux)

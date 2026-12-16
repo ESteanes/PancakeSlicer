@@ -141,7 +141,7 @@ export function failureText(what: string, error: unknown): string {
   return `${what}: ${error instanceof Error ? error.message : String(error)}`;
 }
 
-export interface ApiError extends Error { status:number; code?:string; recovery?:string; profile?:{kind:string;name:string;vendor:string;slot?:number}; revision?:number; missing?:string[]; document?:Record<string,unknown> }
+export interface ApiError extends Error { status:number; code?:string; recovery?:string; profile?:{kind:string;name:string;vendor:string;slot?:number}; revision?:number; missing?:string[]; document?:Record<string,unknown>; prints?:unknown[] }
 export const ACCESS_FAILURES = new Set(['access_token_needed', 'server_storage_full', 'slicer_busy']);
 
 export const failureCode = (error: unknown) => (error as ApiError)?.code ?? (error instanceof TypeError ? 'connection_lost' : 'slice_failed');
@@ -158,6 +158,7 @@ export async function responseError(response: Response): Promise<ApiError> {
     if(typeof j.recovery === 'string')details.recovery=j.recovery;
     if(Number.isInteger(j.revision))details.revision=j.revision;
     if(Array.isArray(j.missing))details.missing=j.missing;
+    if(Array.isArray(j.prints))details.prints=j.prints;
     if(j.document && typeof j.document === 'object' && !Array.isArray(j.document))details.document=j.document;
     if(j.profile && typeof j.profile.kind === 'string' && typeof j.profile.name === 'string')details.profile=j.profile;
   } catch {  }

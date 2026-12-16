@@ -40,6 +40,7 @@ import { settingsChangedSinceSlice } from '../compare-settings';
 import { useMachine } from '../flow/fsm';
 import { choicePending, OFFER_UNDECIDED, projectSlots } from '../flow/project-slots';
 import { sliceFilamentUsage } from '../filament-inventory/model';
+import { useHasSpools } from '../filament-inventory/store';
 
 type MenuItem = MenuEntry;
 function Menu({title, items}: {title: string; items: MenuItem[]}) { return <MenuButton label={title} items={items} className="menu-title" />; }
@@ -199,6 +200,7 @@ function SideOptions({ options, value, onChange, actions = [], className = 'btn'
 
 export function TabBar() {
   const tab = useStore((s) => s.tab);
+  const hasSpools = useHasSpools();
   const job = useStore((s) => s.job);
   const hasObjects = useStore(hasPrintableObjects);
   const outside = useStore(outsideVolumeWarning);
@@ -224,7 +226,7 @@ export function TabBar() {
   const sliceMethods: MenuEntry = {label: 'Slice all methods', action: () => void sliceAllMethods(), disabled: !hasObjects || !printer || busy || !!outside};
   const allExport = wide && plates && exportMode === 'all';
   const more: MenuEntry[] = [
-    ...(folded && job.state === 'done' ? [{ label: 'Record print', action: () => setState({ appDialog: 'recordPrint' }), disabled: !recordEnabled }] : []),
+    ...(folded && job.state === 'done' && hasSpools ? [{ label: 'Record print', action: () => setState({ appDialog: 'recordPrint' }), disabled: !recordEnabled }] : []),
     ...(folded ? [sliceMethods] : []),
     ...(folded && changed ? [{label: 'Slice and compare', action: compareSlice, disabled: !printer || busy || !!outside, tip: 'Slice with your updated settings and compare side by side with the previous slice'}] : []),
     ...(folded ? [{label: exportLabel, action: download, disabled: !exportEnabled, tip: job.stale ? STALE_RESULT_TIP : 'Slice the plate first'}] : []),
@@ -280,7 +282,7 @@ export function TabBar() {
           </button>
         )}
         </span>}
-        {!folded && job.state === 'done' && <button type="button" className="btn slant" disabled={!recordEnabled} onClick={() => setState({ appDialog: 'recordPrint' })}>Record print</button>}
+        {!folded && job.state === 'done' && hasSpools && <button type="button" className="btn slant" disabled={!recordEnabled} onClick={() => setState({ appDialog: 'recordPrint' })}>Record print</button>}
         {more.length > 0 && <MenuButton className="btn slant output-overflow" label="More output actions" items={more}><Glyph name="more"/></MenuButton>}
         </>}
       </div>

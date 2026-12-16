@@ -38,6 +38,28 @@ type workspaceStore struct {
 	watch          sync.Mutex
 	sessionChanged chan struct{}
 	spoolLibrary   func(func(*resolve.Library, error))
+	inventoryNote  func(bool)
+	inventoryMu    sync.Mutex
+	inventorySeen  bool
+	inventoryRev   uint64
+	inventoryLen   int
+}
+
+func (st *workspaceStore) noteInventory(d *workspaceData) {
+	if st.inventoryNote == nil {
+		return
+	}
+	value := d.Values["filament-inventory"]
+	st.inventoryMu.Lock()
+	defer st.inventoryMu.Unlock()
+	if st.inventorySeen && value.Revision == st.inventoryRev && len(value.Document) == st.inventoryLen {
+		return
+	}
+	st.inventorySeen, st.inventoryRev, st.inventoryLen = true, value.Revision, len(value.Document)
+	var document struct {
+		Spools []json.RawMessage `json:"spools"`
+	}
+	st.inventoryNote(value.Document != nil && json.Unmarshal(value.Document, &document) == nil && len(document.Spools) > 0)
 }
 
 func (st *workspaceStore) sessionWritten() {
@@ -319,6 +341,7 @@ func (st *workspaceStore) save(d *workspaceData) error {
 	if info, err := os.Stat(path); err == nil {
 		st.cached, st.stamp = d.clone(), fileStamp(info)
 	}
+	st.noteInventory(d)
 	return nil
 }
 

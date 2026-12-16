@@ -122,7 +122,7 @@ export default function InventoryDialog({ close }: { close(): void }) {
   const dismiss = () => { if (!busy) close(); };
   return <><Modal size="xl" className="inventory-dialog" label="Spool inventory" onClose={dismiss}><ModalTitle title="Spool inventory" onClose={dismiss} /><ModalBody>
     <p>Manage physical spools and attach their filament properties when known.</p>
-    <button type="button" className="btn" disabled={!ready || !recordEnabled} onClick={() => setState({ appDialog: 'recordPrint' })}>Record sliced print</button>
+    <button type="button" className="btn" disabled={!ready || !recordEnabled || !inventory.document.spools.length} onClick={() => setState({ appDialog: 'recordPrint' })}>Record sliced print</button>
     <p className="inventory-hint">Completed connected prints record usage automatically when the printer confirms completion. Use Record sliced print for exported files, and Record usage for other consumption or waste.</p><Recovery />
     {inventory.loaded && <>
       <dl className="inventory-summary"><div><dt>In-stock spools</dt><dd>{available.length}<small> / {spools.length} total</small></dd></div>

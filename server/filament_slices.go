@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
+	"time"
 )
 
 type filamentEstimate struct {
@@ -111,6 +115,9 @@ func readFilamentSlice(root, id string) (*filamentSlice, error) {
 }
 
 func (m *JobManager) keepFilamentSlice(j *Job) error {
+	if !m.keepSlices.Load() {
+		return nil
+	}
 	slice, err := filamentSliceFromView(j.View())
 	if err != nil {
 		return nil
@@ -118,17 +125,115 @@ func (m *JobManager) keepFilamentSlice(j *Job) error {
 	return keepFilamentSlice(filepath.Join(m.cfg.DataDir, "workspace", "filament-slices"), j.ID, slice)
 }
 
-func (s *Server) filamentSlice(d *workspaceData, id string) (*filamentSlice, error) {
+const filamentSliceRetention = 30 * 24 * time.Hour
+const filamentSliceKeep = 500
+
+func (m *JobManager) pruneFilamentSlices(now time.Time) {
+	refs := m.sliceRefs.Load()
+	if refs == nil {
+		return
+	}
+	keep, err := (*refs)()
+	if err != nil {
+		log.Printf("filament estimates: %v", err)
+		return
+	}
+	m.mu.Lock()
+	for id, j := range m.jobs {
+		keep[id] = true
+		if j.SliceID != "" {
+			keep[j.SliceID] = true
+		}
+	}
+	m.mu.Unlock()
+	root := filepath.Join(m.cfg.DataDir, "workspace", "filament-slices")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("filament estimates: %v", err)
+		}
+		return
+	}
+	type candidate struct {
+		name string
+		at   time.Time
+	}
+	candidates := []candidate{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") || keep[strings.TrimSuffix(name, ".json")] {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		candidates = append(candidates, candidate{name, info.ModTime()})
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].at.After(candidates[j].at) })
+	removed := 0
+	for i, c := range candidates {
+		if i < filamentSliceKeep && now.Sub(c.at) < filamentSliceRetention {
+			continue
+		}
+		if err := os.Remove(filepath.Join(root, c.name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("filament estimates: %v", err)
+			continue
+		}
+		removed++
+	}
+	if removed > 0 {
+		if err := syncWorkspaceDirectory(root); err != nil {
+			log.Printf("filament estimates: %v", err)
+		}
+	}
+}
+
+func (s *Server) filamentSliceReferences() (map[string]bool, error) {
+	s.workspace.mu.Lock()
+	defer s.workspace.mu.Unlock()
+	d, err := s.workspace.read()
+	if err != nil {
+		return nil, err
+	}
+	plans, err := readSpoolPrintPlans(d)
+	if err != nil {
+		return nil, err
+	}
+	ledger, err := readFilamentPrintLedger(d)
+	if err != nil {
+		return nil, err
+	}
+	keep := map[string]bool{}
+	for _, plan := range plans {
+		keep[plan.JobID], keep[plan.SliceID] = true, true
+	}
+	for _, row := range ledger.Prints {
+		keep[row.JobID] = true
+		if row.SliceID != "" {
+			keep[row.SliceID] = true
+		}
+	}
+	return keep, nil
+}
+
+func (s *Server) filamentSlice(d *workspaceData, id string, persist bool) (*filamentSlice, error) {
 	root := filepath.Join(s.workspace.root, "filament-slices")
 	if slice, err := readFilamentSlice(root, id); !errors.Is(err, os.ErrNotExist) {
 		return slice, err
+	}
+	remember := func(slice *filamentSlice) (*filamentSlice, error) {
+		if !persist {
+			return slice, nil
+		}
+		return slice, keepFilamentSlice(root, id, slice)
 	}
 	if job := s.jobs.Get(id); job != nil {
 		slice, err := filamentSliceFromView(job.View())
 		if err != nil {
 			return nil, err
 		}
-		return slice, keepFilamentSlice(root, id, slice)
+		return remember(slice)
 	}
 	for project, p := range d.Projects {
 		for _, version := range p.history().Versions {
@@ -153,7 +258,7 @@ func (s *Server) filamentSlice(d *workspaceData, id string) (*filamentSlice, err
 			if err != nil {
 				return nil, err
 			}
-			return slice, keepFilamentSlice(root, id, slice)
+			return remember(slice)
 		}
 	}
 	return nil, os.ErrNotExist
